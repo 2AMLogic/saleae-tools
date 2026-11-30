@@ -2,6 +2,10 @@
 
 Chronological record of merged PRs and closed issues. Maintained by the Guide role.
 
+### 2026-11-30
+
+- **PR #78**: build(deps): Bump ruff from 0.17.4 to 0.17.5 in the minor-patch group
+
 ### 2026-11-23
 
 - **Issue #71** (closed): Create the `dependencies` label on the forge so Dependabot can apply it
