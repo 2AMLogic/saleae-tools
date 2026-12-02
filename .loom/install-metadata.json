@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.69",
-  "loom_commit": "c0b8082bb33c2b7b6b0ec485f4501c1d19cc4a19",
+  "loom_version": "0.20.70",
+  "loom_commit": "fd9504487c7baa37505705ea63ae1e56a5542514",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -513,7 +513,8 @@
     ".loom/scripts/tests/test-builder-tracker-marker-skip.sh",
     ".loom/scripts/tests/test-ci-result-gate.sh",
     ".loom/docs/long-running-compute.md",
-    ".loom/scripts/tests/test-guide-work-log-rotation.sh"
+    ".loom/scripts/tests/test-guide-work-log-rotation.sh",
+    ".loom/scripts/tests/test-guide-work-plan-never-list.sh"
   ],
   "requires_daemon": "0.20.62",
   "last_resync": "2026-12-02"
