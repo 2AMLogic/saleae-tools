@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.70",
-  "loom_commit": "fd9504487c7baa37505705ea63ae1e56a5542514",
+  "loom_version": "0.20.77",
+  "loom_commit": "062327fc764b751e80eae828e5e76cc44cb0a164",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -514,8 +514,37 @@
     ".loom/scripts/tests/test-ci-result-gate.sh",
     ".loom/docs/long-running-compute.md",
     ".loom/scripts/tests/test-guide-work-log-rotation.sh",
-    ".loom/scripts/tests/test-guide-work-plan-never-list.sh"
+    ".loom/scripts/tests/test-guide-work-plan-never-list.sh",
+    ".agents/skills/loom-guide-documents/SKILL.md",
+    ".claude/commands/loom/guide-documents.md",
+    ".loom/roles/guide-documents.md",
+    ".agents/skills/loom-curator-estimate/SKILL.md",
+    ".agents/skills/loom-judge-reference/SKILL.md",
+    ".agents/skills/loom-loom/SKILL.md",
+    ".claude/agents/loom-architect.md",
+    ".claude/agents/loom-auditor.md",
+    ".claude/agents/loom-builder.md",
+    ".claude/agents/loom-champion.md",
+    ".claude/agents/loom-curator.md",
+    ".claude/agents/loom-daemon.md",
+    ".claude/agents/loom-doctor.md",
+    ".claude/agents/loom-guide.md",
+    ".claude/agents/loom-hermit.md",
+    ".claude/agents/loom-judge.md",
+    ".claude/commands/loom/loom.md",
+    ".loom/docs/llm-gateway.md",
+    ".loom/roles/builder.json",
+    ".loom/roles/curator.json",
+    ".loom/roles/guide.json",
+    ".loom/roles/loom.md",
+    ".loom/scripts/docs-guide-lock.sh",
+    ".loom/scripts/guide-docs-telemetry.sh",
+    ".loom/scripts/tests/lib/write-scope-fixture.sh",
+    ".loom/scripts/tests/test-app-permission-fallback.sh",
+    ".loom/scripts/tests/test-curator-rightsizing.sh",
+    ".loom/scripts/tests/test-docs-worktree.sh",
+    ".loom/scripts/tests/test-guide-docs-telemetry.sh"
   ],
   "requires_daemon": "0.20.62",
-  "last_resync": "2026-12-02"
+  "last_resync": "2026-12-03"
 }
