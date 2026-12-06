@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.95",
-  "loom_commit": "e28b3fad8de0844f39df0ec15ce85dfb8162da5a",
+  "loom_version": "0.20.101",
+  "loom_commit": "bf15e773dfe2bb5d177b7d55343d46e744e0dedd",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -599,8 +599,13 @@
     ".loom/scripts/tests/test-resync-migrate-project-owned.sh",
     ".loom/docs/trace-identity.md",
     ".loom/scripts/check-runtime-capabilities.sh",
-    ".loom/scripts/tests/test-worktree-lease-co-occupancy.sh"
+    ".loom/scripts/tests/test-worktree-lease-co-occupancy.sh",
+    ".loom/scripts/lib/install-metadata-json.sh",
+    ".loom/scripts/tests/lib/macos-readlink.sh",
+    ".loom/scripts/tests/test-verify-install-newline-paths.sh",
+    ".agents/skills/loom-cargo-target-isolation/SKILL.md",
+    ".loom/docs/codex-profile-provisioning.md"
   ],
-  "requires_daemon": "0.20.92",
+  "requires_daemon": "0.20.99",
   "last_resync": "2026-12-06"
 }
