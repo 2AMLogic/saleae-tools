@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.92",
-  "loom_commit": "bea01ccadf79644cdca1c7c4afd7126f176ec187",
+  "loom_version": "0.20.95",
+  "loom_commit": "e28b3fad8de0844f39df0ec15ce85dfb8162da5a",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -595,8 +595,12 @@
     ".loom/scripts/tests/lib/guide-docs-pr-fixture.sh",
     ".loom/scripts/tests/test-dco-gate-routing.sh",
     ".loom/docs/commit-signoff.md",
-    ".loom/scripts/tests/test-champion-merge-risk-self-release.sh"
+    ".loom/scripts/tests/test-champion-merge-risk-self-release.sh",
+    ".loom/scripts/tests/test-resync-migrate-project-owned.sh",
+    ".loom/docs/trace-identity.md",
+    ".loom/scripts/check-runtime-capabilities.sh",
+    ".loom/scripts/tests/test-worktree-lease-co-occupancy.sh"
   ],
   "requires_daemon": "0.20.92",
-  "last_resync": "2026-12-05"
+  "last_resync": "2026-12-06"
 }
