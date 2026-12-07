@@ -2,6 +2,10 @@
 
 Chronological record of merged PRs and closed issues. Maintained by the Guide role.
 
+### 2026-12-07
+
+- **PR #83**: build(deps): Bump ruff from 0.17.5 to 0.17.6 in the minor-patch group
+
 ### 2026-12-01
 
 - **Issue #81** (closed): Loom install drift: judge.md references two sibling role files that are not installed
