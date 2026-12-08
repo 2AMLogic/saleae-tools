@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.108",
-  "loom_commit": "b9bb7bb21b9d132ca6ef65c34d4537fb60c277f2",
+  "loom_version": "0.20.112",
+  "loom_commit": "31782140d5be0c65540df4f3009455e495514d4d",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -620,8 +620,21 @@
     ".loom/hooks/tests/test-methodology-inject.sh",
     ".loom/hooks/tests/test-roll-pause.sh",
     ".loom/roles/driver.md",
-    ".loom/scripts/tests/test-operator-hold-routing.sh"
+    ".loom/scripts/tests/test-operator-hold-routing.sh",
+    ".loom/scripts/hermit-backlog-candidates.sh",
+    ".loom/scripts/tests/test-hermit-backlog-candidates.sh",
+    ".loom/scripts/cli/loom-daemon-stop.sh",
+    ".loom/scripts/cli/safehoused-service.sh",
+    ".loom/scripts/probe-tokens.sh",
+    ".loom/scripts/start-daemon.sh",
+    ".loom/scripts/stop-daemon.sh",
+    ".loom/scripts/tests/lib/live-state-sandbox.sh",
+    ".loom/scripts/tests/run-ci-suites.sh",
+    ".loom/scripts/tests/test-run-ci-suites-retry.sh",
+    ".loom/scripts/tests/test-run-ci-suites-serial-lane.sh",
+    ".loom/scripts/tests/test-run-ci-suites-shard.sh",
+    ".loom/scripts/tests/test-run-ci-suites-timings.sh"
   ],
   "requires_daemon": "0.20.107",
-  "last_resync": "2026-12-07"
+  "last_resync": "2026-12-08"
 }
