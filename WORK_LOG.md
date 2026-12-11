@@ -2,6 +2,13 @@
 
 Chronological record of merged PRs and closed issues. Maintained by the Guide role.
 
+## Entries
+
+### 2026-12-10
+
+- **PR #85**: docs: drop stale committed hygiene snapshot .repo/audit.md
+- **Issue #34** (closed): Remove .repo/audit.md: a 47-line hygiene snapshot nothing reads, with every number stale
+
 ### 2026-12-07
 
 - **PR #83**: build(deps): Bump ruff from 0.17.5 to 0.17.6 in the minor-patch group
