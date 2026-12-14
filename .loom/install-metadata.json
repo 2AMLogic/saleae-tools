@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.125",
-  "loom_commit": "e38c4c71b9d5fa344e9d310e9511529ffc6b6e7c",
+  "loom_version": "0.20.136",
+  "loom_commit": "2b5bb2fbbf08de46a5bff323c0b68d99c3175e4f",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -830,5 +830,5 @@
     ".loom/scripts/tests/test-sweep-auto-stack.sh"
   ],
   "requires_daemon": "0.20.123",
-  "last_resync": "2026-12-11"
+  "last_resync": "2026-12-14"
 }
