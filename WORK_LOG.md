@@ -4,6 +4,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ## Entries
 
+### 2026-12-15
+
+- **PR #88**: feat: add --profile to slt uart, spi, syncserial and i2c
+- **Issue #87** (closed): Add --profile offline decode support to slt uart, slt spi, slt syncserial, and slt i2c
+
 ### 2026-12-10
 
 - **PR #85**: docs: drop stale committed hygiene snapshot .repo/audit.md
