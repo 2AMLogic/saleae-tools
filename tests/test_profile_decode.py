@@ -232,6 +232,32 @@ def test_spi_profile_bits_and_its_cli_override(tmp_path, capsys):
     assert main(["spi", str(wide), "--profile", toml, "--bits", "16", "--expect", "beef"]) == 0
 
 
+@pytest.mark.parametrize(("bits", "word"), [(1, 1), (64, 0x800000000000009F)])
+def test_spi_profile_decodes_transfer_width_boundaries(tmp_path, bits, word):
+    toml = _write_profile(
+        tmp_path / "spi.toml",
+        "SPI",
+        SPI_CHANNELS,
+        {"Bits per Transfer": f"{bits} Bits per Transfer"},
+    )
+    run = _spi_run(tmp_path / "run", toml, spi_signals([([word], [0])], bits=bits))
+    assert main(["spi", str(run), "--profile", toml, "--expect", f"{word:x}"]) == 0
+
+
+@pytest.mark.parametrize("override", [None, 8], ids=["profile-width", "explicit-override"])
+def test_spi_profile_rejects_out_of_range_transfer_width(tmp_path, capsys, override):
+    toml = _write_profile(
+        tmp_path / "spi.toml", "SPI", SPI_CHANNELS, {"Bits per Transfer": "65 Bits per Transfer"}
+    )
+    bits = 65 if override is None else override
+    run = _spi_run(tmp_path / "run", toml, spi_signals([([0x9F], [0])], bits=bits))
+    args = ["spi", str(run), "--profile", toml, "--expect", "9f"]
+    if override is not None:
+        args.extend(["--bits", str(override)])
+    assert main(args) == 2
+    assert "unrecognised Bits per Transfer '65 Bits per Transfer'" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("mode", [0, 1, 2, 3])
 @pytest.mark.parametrize("annotated", [True, False], ids=["annotated", "plain"])
 def test_spi_profile_maps_clock_state_and_phase_to_mode(tmp_path, capsys, mode, annotated):

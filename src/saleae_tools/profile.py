@@ -360,17 +360,14 @@ def spi_options(analyzer: Analyzer) -> SpiOptions:
     )
     if cpol is not None or cpha is not None:
         options.mode = 2 * (cpol or 0) + (cpha or 0)
-    if (width := analyzer.settings.get("Bits per Transfer")) is not None:
-        if _matches_label(width, "8 Bits per Transfer (Standard)"):
-            options.bits = 8
-        elif isinstance(width, str) and (
-            m := re.fullmatch(r"([1-9][0-9]*) Bits per Transfer", width)
-        ):
-            options.bits = int(m[1])
-        else:
-            raise ValueError(
-                f"analyzer {analyzer.label!r}: unrecognised Bits per Transfer {width!r}"
-            )
+    options.bits = _choice(
+        analyzer,
+        "Bits per Transfer",
+        {
+            f"{bits} Bits per Transfer" + (" (Standard)" if bits == 8 else ""): bits
+            for bits in range(1, 65)
+        },
+    )
     options.lsb_first = _choice(
         analyzer,
         "Significant Bit",
