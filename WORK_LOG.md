@@ -6,6 +6,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ### 2026-12-15
 
+- **PR #93**: feat: add slt pin-through, an offline stage-1 register check
+- **Issue #91** (closed): Add an offline pin-through check and slt pin-through verb for bring-up stage 1
 - **PR #88**: feat: add --profile to slt uart, spi, syncserial and i2c
 - **Issue #87** (closed): Add --profile offline decode support to slt uart, slt spi, slt syncserial, and slt i2c
 
