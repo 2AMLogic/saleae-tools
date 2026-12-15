@@ -147,6 +147,25 @@ def test_uart_baud_is_required_unless_the_profile_supplies_it(tmp_path, capsys):
     assert main(["uart", str(run), "--profile", bare, "--baud", "115200", "--expect", "41"]) == 0
 
 
+@pytest.mark.parametrize("baud", [1, 100_000_000])
+def test_uart_profile_decodes_bit_rate_boundaries(tmp_path, baud):
+    toml = _uart_profile(tmp_path, {"Bit Rate (Bits/s)": baud})
+    run = _uart_run(tmp_path, toml, baud=baud)
+    assert main(["uart", str(run), "--profile", toml, "--expect", "55,00,ff"]) == 0
+
+
+@pytest.mark.parametrize(("rate", "baud"), [(115200.5, 115200), (100_000_001, 100_000_000)])
+@pytest.mark.parametrize("override", [False, True], ids=["profile-rate", "explicit-override"])
+def test_uart_profile_rejects_invalid_bit_rates(tmp_path, capsys, rate, baud, override):
+    toml = _uart_profile(tmp_path, {"Bit Rate (Bits/s)": rate})
+    run = _uart_run(tmp_path, toml, baud=baud)
+    args = ["uart", str(run), "--profile", toml, "--expect", "55,00,ff"]
+    if override:
+        args.extend(["--baud", str(baud)])
+    assert main(args) == 2
+    assert "Bit Rate (Bits/s)" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("setting", "value"),
     [

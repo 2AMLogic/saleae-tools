@@ -294,15 +294,10 @@ def uart_options(analyzer: Analyzer) -> UartOptions:
     """
     options = UartOptions()
     if (rate := analyzer.settings.get("Bit Rate (Bits/s)")) is not None:
-        if (
-            isinstance(rate, bool)
-            or not isinstance(rate, int | float)
-            or not math.isfinite(rate)
-            or rate <= 0
-        ):
+        if type(rate) is not int or not 1 <= rate <= 100_000_000:
             raise ValueError(
-                f"analyzer {analyzer.label!r}: Bit Rate (Bits/s) must be a positive "
-                f"number of bits/s, not {rate!r}"
+                f"analyzer {analyzer.label!r}: Bit Rate (Bits/s) must be an integer "
+                f"from 1 to 100,000,000 (got {rate!r})"
             )
         options.baud = float(rate)
     options.parity = _choice(
