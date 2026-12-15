@@ -89,12 +89,12 @@ written; the number is cited in the item.
    export follows an input export by the expected number of clock edges and
    that reset forces the expected output level. Unblocked by item 2, which
    supplies the clock-edge sampling this needs.
-6. **Profile-driven offline decode.** `slt uart`, `slt spi` and the new verbs
-   take `--profile` plus a run directory and resolve channels and analyzer
-   settings from the TOML, instead of repeating `--channels 0,1,2,3` and
-   `--baud`. Done when each example profile in `examples/` decodes a synthetic
-   run directory in a test. Unblocked by items 1 and 2, so the option lands on
-   every decoder at once.
+6. **Profile-driven offline decode — #87, landed 2026-12-15.**
+   `slt uart`, `slt spi` and the new verbs take `--profile` plus a run directory
+   and resolve channels and analyzer settings from the TOML, instead of repeating
+   `--channels 0,1,2,3` and `--baud`. Done when each example profile in
+   `examples/` decodes a synthetic run directory in a test. Unblocked by items 1
+   and 2, so the option lands on every decoder at once.
 7. **Assertion results in `run.json`.** `bringup.md` is explicit that
    `status: "complete"` does not mean the contents passed. Done when a run
    can record the offline check that was applied and its outcome next to the
