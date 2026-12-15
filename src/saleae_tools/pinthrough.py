@@ -24,8 +24,9 @@ edge to settle before, so its output is never read.
 Enable: an edge taken while enable is deasserted is not a pipeline step, and
 tracking is only checked across steps, so a DUT that holds its registers while
 disabled and one that keeps shifting both pass. A disabled edge's output is
-never compared. A reading taken while reset is asserted again is skipped too,
-since an asynchronous reset may already have forced the output.
+never compared. An asynchronous reset assertion between the input sample and
+the output read clears the tracking history, even when reset releases between
+clock edges.
 """
 
 from __future__ import annotations
@@ -134,24 +135,32 @@ def check(
         ]
         result.active_edges += len(times)
         sampled = [_before(ci, t) for t in times]
-        in_reset = [_before(cr, t) == asserted for t in times]
+        reset_transitions = [bisect_left(cr.transitions, t) for t in times]
+        in_reset = [(cr.initial_state ^ (count & 1)) == asserted for count in reset_transitions]
         steps = [
             not r and (ce is None or _before(ce, t) != deasserted)
             for t, r in zip(times, in_reset, strict=True)
         ]
         # The output read just before edge j was produced by edge j - 1.
         for j in range(1, len(times)):
-            seen = _before(co, times[j])
+            tracking_source = j - latency
             if in_reset[j - 1]:
                 kind, expected, source = "reset", reset_level, j - 1
-            elif j - latency >= 0 and not in_reset[j] and all(steps[j - latency : j]):
-                kind, expected, source = "tracking", sampled[j - latency], j - latency
+            elif (
+                tracking_source >= 0
+                # Any reset transition after a valid sample invalidates it,
+                # including a full pulse before the read.
+                and reset_transitions[tracking_source] == reset_transitions[j]
+                and all(steps[tracking_source:j])
+            ):
+                kind, expected, source = "tracking", sampled[tracking_source], tracking_source
             else:
                 continue
             if kind == "reset":
                 result.reset_checks += 1
             else:
                 result.tracking_checks += 1
+            seen = _before(co, times[j])
             if seen != expected:
                 result.mismatches += 1
                 if result.first_mismatch is None:

@@ -403,11 +403,17 @@ def test_pin_through_profile_resolves_the_stage_1_signals(tmp_path, capsys):
     assert rep["active_edges"] == 7 and rep["tracking_checks"] == 6 and rep["reset_checks"] == 0
     assert main([*base, "--latency", "2"]) == 1
     capsys.readouterr()
-    # ena is optional: a run without it checks every edge out of reset.
+    # A profile that names ena requires its export.
     bare = _pin_through_run(tmp_path / "bare", toml, pin_through_dut(inputs, latency=2))
-    assert main(["pin-through", str(bare), "--profile", toml, "--json"]) == 1
+    assert main(["pin-through", str(bare), "--profile", toml]) == 2
+    assert "digital_9.bin" in capsys.readouterr().err
+
+    ungated = tmp_path / "ungated.toml"
+    ungated.write_text("version = 1\n[signals]\nclk = 12\nui_in_0 = 11\nuo_out_0 = 15\nrst_n = 8\n")
+    bare_args = ["pin-through", str(bare), "--profile", str(ungated)]
+    assert main([*bare_args, "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["enable_active_high"] is None
-    assert main(["pin-through", str(bare), "--profile", toml, "--latency", "2"]) == 0
+    assert main([*bare_args, "--latency", "2"]) == 0
     # The board profile names the input wire serial_data, so it cannot pin through.
     assert main(["pin-through", str(run), "--profile", _example("icepi-board.toml")]) == 2
     assert "ui_in_0" in capsys.readouterr().err

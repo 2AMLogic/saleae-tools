@@ -127,10 +127,10 @@ def _resolve_channel_paths(
 def _pin_through_paths(args: argparse.Namespace) -> tuple[list[Path], Path | None]:
     """(clk, input, output, reset) paths and the optional enable path, without ``--profile``."""
     if args.channels is not None:
-        names = [n.strip() for n in args.channels.split(",")]
-        if len(args.files) != 1 or len(names) not in (4, 5):
+        channels = parse_channels(args.channels)
+        if len(args.files) != 1 or len(channels) not in (4, 5):
             raise ValueError("--channels needs one directory and four or five channel numbers")
-        paths = [Path(args.files[0]) / f"digital_{n}.bin" for n in names]
+        paths = [Path(args.files[0]) / f"digital_{n}.bin" for n in channels]
     elif len(args.files) in (4, 5):
         paths = [Path(f) for f in args.files]
     else:
@@ -619,13 +619,7 @@ def cmd_pin_through(args: argparse.Namespace) -> int:
         else:
             paths, enable_path = _pin_through_paths(args)
         clk, inp, out, rst = (read_digital(p) for p in paths)
-        # A directory (--channels, --profile) may omit the enable file: that
-        # means no enable line. Explicit files must all exist.
-        enable = None
-        if enable_path is not None and (
-            enable_path.exists() or (args.channels is None and args.profile is None)
-        ):
-            enable = read_digital(enable_path)
+        enable = read_digital(enable_path) if enable_path is not None else None
         result = check(
             clk,
             inp,
@@ -916,7 +910,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--channels",
         help="channel numbers clk,input,output,reset[,enable] of digital_N.bin in the directory "
-        "(examples/icepi-pin-through.toml: 12,11,15,8,9); a missing enable file means no enable",
+        "(examples/icepi-pin-through.toml: 12,11,15,8,9). Every selected export is required",
     )
     s.add_argument(
         "--profile",

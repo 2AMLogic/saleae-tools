@@ -140,8 +140,11 @@ have no analyzer to read; they take their channels straight from `[signals]`
 `rst_n` and, when present, `ena` for the pin-through). `slt pin-through` reads
 each edge's output just before the next active edge, so a positive clock-to-out
 delay and a same-timestamp synthetic export check the same; its input, reset and
-enable are read just before each edge, and an edge taken while `ena` is
-deasserted is not compared.
+enable are read just before each edge. Tracking skips disabled edges and
+resumes after enough fresh enabled edges to refill the pipeline after reset,
+including when reset pulses between edges. Every selected channel needs an
+export. For an ungated check, supply four channel numbers or files, or use a
+profile without `ena`.
 
 ## Enabling the servers in Logic 2
 

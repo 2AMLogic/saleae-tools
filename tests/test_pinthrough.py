@@ -180,6 +180,30 @@ def test_async_reset_dropping_the_output_between_edges_is_not_a_mismatch():
     assert r.passed and r.reset_checks == 3 and r.mismatches == 0
 
 
+@pytest.mark.parametrize("latency", [1, 2])
+@pytest.mark.parametrize("reset_active_high", [False, True])
+def test_async_reset_pulse_discards_samples_before_it(latency, reset_active_high):
+    clk, inp, out, rst = _dut([1] * 6, latency=latency, reset_active_high=reset_active_high)
+    # Active edges are at 11, 15, 19, 23, 27 and 31. Reset clears every stage
+    # between 19 and 23, then releases before the next sample at 23.
+    rst.chunks[0] = replace(rst.chunks[0], transitions=array.array("d", [21.0, 22.0]))
+    first_rise = out.chunks[0].transitions[0]
+    recovery_rise = 23.5 + (latency - 1) * SLOT
+    out.chunks[0] = replace(
+        out.chunks[0], transitions=array.array("d", [first_rise, 21.0, recovery_rise])
+    )
+
+    r = check(clk, inp, out, rst, latency=latency, reset_active_high=reset_active_high)
+    assert r.passed and r.reset_checks == 0 and r.tracking_checks == 6 - 2 * latency
+
+    # If the output stays cleared after reset, the first fully refilled read fails.
+    out.chunks[0].transitions.pop()
+    m = check(
+        clk, inp, out, rst, latency=latency, reset_active_high=reset_active_high
+    ).first_mismatch
+    assert m is not None and (m.source_edge, m.edge) == (3, 3 + latency)
+
+
 def test_reset_and_enable_polarity():
     sig = _dut([1, 0, 1, 1, 1, 1, 0, 1], reset={3, 4, 5}, reset_active_high=True)
     assert check(*sig, reset_active_high=True).passed
@@ -279,10 +303,13 @@ def test_cli_directory_and_files(tmp_path, capsys):
     base = ["pin-through", str(four), "--channels", "12,11,15,8"]
     assert main([*base, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["enable_active_high"] is None
-    # A directory may omit the enable file: that means no enable line.
-    assert main(["pin-through", str(four), "--channels", "12,11,15,8,9"]) == 0
+    assert main(["pin-through", str(four), "--channels", "12,11,15,8,9"]) == 2
+    assert "digital_9.bin" in capsys.readouterr().err
+    missing_enable_files = [str(four / f"digital_{n}.bin") for n in CHANNELS]
+    assert main(["pin-through", *missing_enable_files]) == 2
+    assert "digital_9.bin" in capsys.readouterr().err
     broken = _write(tmp_path / "broken", _dut(PATTERN, fault="stuck"))
-    assert main(["pin-through", str(broken), "--channels", "12,11,15,8,9"]) == 1
+    assert main(["pin-through", str(broken), "--channels", "12,11,15,8"]) == 1
 
 
 def test_cli_latency_edge_and_reset_flags(tmp_path):
@@ -320,13 +347,13 @@ def test_cli_enable_line_and_polarity(tmp_path):
 
 def test_cli_text_report(tmp_path, capsys):
     d = _write(tmp_path / "run", _dut(PATTERN))
-    base = ["pin-through", str(d), "--channels", "12,11,15,8,9"]
+    base = ["pin-through", str(d), "--channels", "12,11,15,8"]
     assert main(base) == 0
     out = capsys.readouterr().out
     assert "12 active edges, 0 reset checks, 11 tracking checks, 0 mismatches" in out
     assert "first mismatch" not in out
     broken = _write(tmp_path / "broken", _dut(PATTERN, fault="stuck"))
-    base = ["pin-through", str(broken), "--channels", "12,11,15,8,9"]
+    base = ["pin-through", str(broken), "--channels", "12,11,15,8"]
     assert main([*base, "--json"]) == 1
     m = json.loads(capsys.readouterr().out)["first_mismatch"]
     assert (m["kind"], m["chunk"], m["edge"]) == ("tracking", 0, 1)
@@ -347,11 +374,12 @@ def test_cli_text_report(tmp_path, capsys):
 
 def test_cli_idle_capture_exits_1(tmp_path, capsys):
     idle = _write(tmp_path / "idle", _dut([]))
-    assert main(["pin-through", str(idle), "--channels", "12,11,15,8,9"]) == 1
+    base = ["pin-through", str(idle), "--channels", "12,11,15,8"]
+    assert main(base) == 1
     out = capsys.readouterr().out
     assert "0 active edges, 0 reset checks, 0 tracking checks, 0 mismatches" in out
     assert "no checked edges" in out
-    assert main(["pin-through", str(idle), "--channels", "12,11,15,8,9", "--json"]) == 1
+    assert main([*base, "--json"]) == 1
     rep = json.loads(capsys.readouterr().out)
     assert rep["passed"] is False and rep["checked_edges"] == 0 and rep["mismatches"] == 0
 
@@ -363,6 +391,13 @@ def test_cli_rejects_bad_arguments(tmp_path, capsys):
     assert "--latency" in capsys.readouterr().err
     assert main(["pin-through", str(d), "--channels", "12,11,15"]) == 2
     assert "four or five channel numbers" in capsys.readouterr().err
+    for channels, error in (
+        ("12,11,15,8,typo", "comma-separated numbers"),
+        ("12,11,15,8,16", "0..15"),
+        ("12,11,15,8,8", "must not repeat"),
+    ):
+        assert main(["pin-through", str(d), "--channels", channels]) == 2
+        assert error in capsys.readouterr().err
     assert main(["pin-through", *files[:3]]) == 2
     assert "four or five files" in capsys.readouterr().err
     assert main(["pin-through", str(d / "missing"), "--channels", "12,11,15,8"]) == 2

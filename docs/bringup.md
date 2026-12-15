@@ -328,7 +328,9 @@ are the source for the intended tests:
 
 Stage 1 has no stock analyzer either: a pin-through is just a register. `slt
 pin-through` checks it offline instead (`examples/icepi-pin-through.toml` maps
-`clk = 12`, `ui_in_0 = 11`, `uo_out_0 = 15`, `rst_n = 8`, `ena = 9`). It
+`clk = 12`, `ui_in_0 = 11`, `uo_out_0 = 15`, `rst_n = 8`, `ena = 9`).
+Selecting `ena` requires its export. For an ungated check, supply four channel
+numbers or files, or use a profile without `ena`. The check
 confirms that each active clock edge taken in reset produces `--reset-level`
 (0 by default; `rst_n` is read as active low unless `--reset-active-high`), and
 that the output follows the input by `--latency` register stages (1 by default),
@@ -338,7 +340,9 @@ checked alike; the input, reset and enable are read just before each edge, as a
 register would capture them. An edge taken while `ena` is deasserted
 (`--enable-active-low` inverts it) is not a pipeline step, and tracking is only
 checked across consecutive steps, so a DUT that holds while disabled and one
-that keeps shifting both pass. It exits 1 on any reset or tracking mismatch,
+that keeps shifting both pass. A reset pulse between clock edges clears the
+tracking history. Comparisons resume after `--latency` consecutive enabled
+edges out of reset. The check exits 1 on any reset or tracking mismatch,
 reporting the first with its edge and time, and on a capture with no checked
 edge at all — an idle or unclocked capture, or one that never leaves reset or
 disable long enough to check — rather than passing vacuously. Like the other
