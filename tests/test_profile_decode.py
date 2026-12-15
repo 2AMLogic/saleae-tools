@@ -153,11 +153,16 @@ def test_uart_baud_is_required_unless_the_profile_supplies_it(tmp_path, capsys):
         ("Bit Rate (Bits/s)", 0),
         ("Bit Rate (Bits/s)", "fast"),
         ("Parity Bit", "Mark Parity Bit"),
-        ("Stop Bits", "1.5 Stop Bits"),
+        ("Parity Bit", "No Parity Bit or Even Parity Bit"),
+        ("Stop Bits", "1 Stop Bit (actually 2)"),
         ("Bits per Frame", "7 Bits per Transfer"),
+        ("Bits per Frame", "8 Bits per Transfer (7 data bits)"),
         ("Significant Bit", "Most Significant Bit Sent First"),
+        ("Significant Bit", "Least Significant Bit Sent Last"),
         ("Signal inversion", "Inverted"),
+        ("Signal inversion", "Non Inverted (inverted)"),
         ("Mode", "RS232"),
+        ("Mode", "Normal or RS232"),
     ],
 )
 def test_uart_profile_rejects_settings_the_decoder_cannot_apply(tmp_path, capsys, setting, value):
@@ -171,6 +176,23 @@ def test_uart_profile_maps_parity_and_stop_bits(tmp_path):
     toml = _uart_profile(tmp_path, {"Parity Bit": "Even Parity Bit", "Stop Bits": "2 Stop Bits"})
     run = _uart_run(tmp_path, toml, UART_DATA, parity="even", stop_bits=2)
     assert main(["uart", str(run), "--profile", toml, "--expect", "55,00,ff"]) == 0
+
+
+def test_uart_stop_bits_override_a_recognised_profile_value(tmp_path, capsys):
+    toml = _uart_profile(tmp_path, {"Stop Bits": "1.5 Stop Bits"})
+    run = _uart_run(tmp_path, toml)
+    args = ["uart", str(run), "--profile", toml, "--expect", "55,00,ff"]
+    assert main(args) == 2
+    error = capsys.readouterr().err
+    assert "Stop Bits" in error and "1.5" in error
+    assert main([*args, "--stop-bits", "1"]) == 0
+
+
+def test_uart_stop_bits_override_still_rejects_a_malformed_profile_value(tmp_path, capsys):
+    toml = _uart_profile(tmp_path, {"Stop Bits": "1.5 Stop Bits or 1 Stop Bit"})
+    run = _uart_run(tmp_path, toml)
+    assert main(["uart", str(run), "--profile", toml, "--stop-bits", "1"]) == 2
+    assert "Stop Bits" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("profile_name", ["icepi-spi.toml", "icepi-board.toml"])
@@ -211,8 +233,11 @@ def test_spi_profile_bits_and_its_cli_override(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("mode", [0, 1, 2, 3])
-def test_spi_profile_maps_clock_state_and_phase_to_mode(tmp_path, capsys, mode):
+@pytest.mark.parametrize("annotated", [True, False], ids=["annotated", "plain"])
+def test_spi_profile_maps_clock_state_and_phase_to_mode(tmp_path, capsys, mode, annotated):
     state, phase = CLOCK_SETTINGS[mode]
+    if not annotated:
+        state, phase = state.split(" (")[0], phase.split(" (")[0]
     channels = {k: v for k, v in SPI_CHANNELS.items() if k != "MISO"}
     toml = _write_profile(
         tmp_path / "spi.toml", "SPI", channels, {"Clock State": state, "Clock Phase": phase}
@@ -253,10 +278,17 @@ def test_spi_profile_maps_bit_order_width_and_enable_polarity(tmp_path):
     ("setting", "value"),
     [
         ("Clock State", "Clock toggles when inactive (CPOL = 0)"),
+        ("Clock State", "Clock is Low when inactive (CPOL = 1)"),
+        ("Clock State", "Clock is High when inactive (CPOL = 0)"),
         ("Clock Phase", "Data is Valid on Both Edges (CPHA = 0)"),
+        ("Clock Phase", "Data is Valid on Clock Leading Edge (CPHA = 1)"),
+        ("Clock Phase", "Data is Valid on Clock Trailing Edge (CPHA = 0)"),
         ("Bits per Transfer", "8 Bits"),
+        ("Bits per Transfer", "8 Bits per Transfer (16 bits)"),
         ("Significant Bit", "LSB First"),
+        ("Significant Bit", "Most Significant Bit Last"),
         ("Enable Line", "Active Low"),
+        ("Enable Line", "Enable line is Active Low or High"),
     ],
 )
 def test_spi_profile_rejects_unrecognised_setting_values(tmp_path, capsys, setting, value):
@@ -311,13 +343,17 @@ def test_profile_decode_rejects_conflicting_arguments(tmp_path, capsys):
     run = tmp_path / "run"
     run.mkdir()
     for verb, channels in (("spi", "0,1,2,3"), ("syncserial", "12,11,10"), ("i2c", "4,5")):
-        assert main([verb, str(run), "--profile", board, "--channels", channels]) == 2
-        assert "--channels" in capsys.readouterr().err
+        for profile_arg, channels_arg in ((board, channels), (board, ""), ("", channels)):
+            assert main([verb, str(run), "--profile", profile_arg, "--channels", channels_arg]) == 2
+            error = capsys.readouterr().err
+            assert "--profile" in error and "--channels" in error
         files = [str(tmp_path / f"digital_{n}.bin") for n in range(3)]
         assert main([verb, *files, "--profile", board]) == 2
         assert "run directory" in capsys.readouterr().err
     uart = tmp_path / "digital_6.bin"
     be.write_digital(uart, _uart([0x41]))
+    assert main(["uart", str(uart), "--baud", "115200", "--analyzer", ""]) == 2
+    assert "--profile" in capsys.readouterr().err
     uart_profile = _example("icepi-uart.toml")
     assert main(["uart", str(uart), "--profile", uart_profile, "--analyzer", "uart_tx"]) == 2
     assert "run directory" in capsys.readouterr().err

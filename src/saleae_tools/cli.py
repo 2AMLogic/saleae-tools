@@ -113,7 +113,7 @@ def _resolve_channel_paths(
     args: argparse.Namespace, count: int, channels_desc: str, files_desc: str
 ) -> list[Path]:
     """Per-channel paths from --channels plus one directory, or exactly ``count`` files."""
-    if args.channels:
+    if args.channels is not None:
         names = args.channels.split(",")
         if len(args.files) != 1 or len(names) != count:
             raise ValueError(f"--channels needs one directory and {channels_desc}")
@@ -125,7 +125,7 @@ def _resolve_channel_paths(
 
 def _run_dir(args: argparse.Namespace) -> Path:
     """The run directory ``--profile`` reads, after rejecting what it replaces."""
-    if getattr(args, "channels", None):
+    if getattr(args, "channels", None) is not None:
         raise ValueError("--profile takes its channels from the TOML; drop --channels")
     targets = getattr(args, "files", None) or [args.file]  # uart has one `file` positional
     if len(targets) != 1:
@@ -146,7 +146,7 @@ def _decode_profile(args: argparse.Namespace) -> Profile:
 def _profile_analyzer(args: argparse.Namespace, name: str) -> tuple[Path, Analyzer] | None:
     """(run directory, the profile's ``name`` analyzer) under ``--profile``, else None."""
     if args.profile is None:
-        if args.analyzer:
+        if args.analyzer is not None:
             raise ValueError("--analyzer selects among a profile's analyzers; give --profile")
         return None
     run = _run_dir(args)
@@ -330,6 +330,10 @@ def cmd_uart(args: argparse.Namespace) -> int:
             path = str(run / f"digital_{uart_channel(analyzer)}.bin")
             options = uart_options(analyzer)
         _resolve_options(args, {"baud": None, "parity": "none", "stop_bits": 1}, options)
+        if args.stop_bits not in (1, 2):
+            raise ValueError(
+                f"Stop Bits = {args.stop_bits} is not supported; the offline decoder needs 1 or 2"
+            )
         if args.baud is None:
             if analyzer is None:
                 raise ValueError("--baud is required without --profile")
@@ -417,7 +421,9 @@ def cmd_spi(args: argparse.Namespace) -> int:
         # A directory (--channels, --profile) may omit the MISO file: that means
         # no MISO. Four explicit files must all exist.
         miso = None
-        if miso_path is not None and (miso_path.exists() or not (args.channels or args.profile)):
+        if miso_path is not None and (
+            miso_path.exists() or (args.channels is None and args.profile is None)
+        ):
             miso = read_digital(miso_path)
         if expected_miso is not None and miso is None:
             raise ValueError("--expect-miso needs a MISO capture")
@@ -467,7 +473,7 @@ def cmd_syncserial(args: argparse.Namespace) -> int:
     from saleae_tools.syncserial import decode
 
     try:
-        if args.profile:
+        if args.profile is not None:
             run = _run_dir(args)
             paths = [run / f"digital_{n}.bin" for n in loader_channels(_decode_profile(args))]
         else:

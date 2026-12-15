@@ -257,7 +257,7 @@ class UartOptions:
 
     baud: float | None = None
     parity: str | None = None
-    stop_bits: int | None = None
+    stop_bits: float | None = None
 
 
 @dataclass
@@ -270,25 +270,19 @@ class SpiOptions:
     cs_active_low: bool = True  # no CLI flag; only the profile can change it
 
 
-def _setting(analyzer: Analyzer, key: str, pattern: str) -> str | None:
-    """What ``pattern`` captures in string setting ``key``; None when the key is absent."""
+def _matches_label(value: object, label: str) -> bool:
+    """Accept the complete dropdown label with or without its known parenthetical suffix."""
+    return value == label or value == label.partition(" (")[0]
+
+
+def _choice[T](analyzer: Analyzer, key: str, choices: dict[str, T]) -> T | None:
     value = analyzer.settings.get(key)
     if value is None:
         return None
-    m = re.match(pattern, value) if isinstance(value, str) else None
-    if m is None:
-        raise ValueError(f"analyzer {analyzer.label!r}: unrecognised {key} {value!r}")
-    return m[1]
-
-
-def _fixed_setting(analyzer: Analyzer, key: str, supported: str) -> None:
-    """A setting the offline decoder only applies at one value."""
-    value = analyzer.settings.get(key)
-    if value is not None and not (isinstance(value, str) and value.startswith(supported)):
-        raise ValueError(
-            f"analyzer {analyzer.label!r}: {key} = {value!r} is not supported; "
-            f"the offline decoder needs {supported!r}"
-        )
+    for label, result in choices.items():
+        if _matches_label(value, label):
+            return result
+    raise ValueError(f"analyzer {analyzer.label!r}: unrecognised {key} {value!r}")
 
 
 def uart_options(analyzer: Analyzer) -> UartOptions:
@@ -311,23 +305,33 @@ def uart_options(analyzer: Analyzer) -> UartOptions:
                 f"number of bits/s, not {rate!r}"
             )
         options.baud = float(rate)
-    if (parity := _setting(analyzer, "Parity Bit", r"(No|Odd|Even) Parity")) is not None:
-        options.parity = {"No": "none", "Odd": "odd", "Even": "even"}[parity]
-    if (stop := _setting(analyzer, "Stop Bits", r"(\d+(?:\.\d+)?) Stop Bits?")) is not None:
-        if stop not in ("1", "2"):
-            raise ValueError(
-                f"analyzer {analyzer.label!r}: Stop Bits = "
-                f"{analyzer.settings['Stop Bits']!r} is not supported; the offline decoder "
-                "needs 1 or 2"
-            )
-        options.stop_bits = int(stop)
+    options.parity = _choice(
+        analyzer,
+        "Parity Bit",
+        {
+            "No Parity Bit (Standard)": "none",
+            "No Parity": "none",
+            "Odd Parity Bit": "odd",
+            "Odd Parity": "odd",
+            "Even Parity Bit": "even",
+            "Even Parity": "even",
+        },
+    )
+    options.stop_bits = _choice(
+        analyzer, "Stop Bits", {"1 Stop Bit (Standard)": 1, "1.5 Stop Bits": 1.5, "2 Stop Bits": 2}
+    )
     for key, supported in (
-        ("Bits per Frame", "8 Bits per Transfer"),
-        ("Significant Bit", "Least Significant Bit"),
-        ("Signal inversion", "Non Inverted"),
+        ("Bits per Frame", "8 Bits per Transfer (Standard)"),
+        ("Significant Bit", "Least Significant Bit Sent First (Standard)"),
+        ("Signal inversion", "Non Inverted (Standard)"),
         ("Mode", "Normal"),
     ):
-        _fixed_setting(analyzer, key, supported)
+        value = analyzer.settings.get(key)
+        if value is not None and not _matches_label(value, supported):
+            raise ValueError(
+                f"analyzer {analyzer.label!r}: {key} = {value!r} is not supported; "
+                f"the offline decoder needs {supported!r}"
+            )
     return options
 
 
@@ -338,16 +342,51 @@ def spi_options(analyzer: Analyzer) -> SpiOptions:
     standard value, 0.
     """
     options = SpiOptions()
-    state = _setting(analyzer, "Clock State", r"Clock is (Low|High) when inactive")
-    phase = _setting(analyzer, "Clock Phase", r"Data is Valid on Clock (Leading|Trailing) Edge")
-    if state is not None or phase is not None:
-        options.mode = 2 * int(state == "High") + int(phase == "Trailing")
-    if (bits := _setting(analyzer, "Bits per Transfer", r"(\d+) Bits per Transfer")) is not None:
-        options.bits = int(bits)
-    if (bit := _setting(analyzer, "Significant Bit", r"(Most|Least) Significant Bit")) is not None:
-        options.lsb_first = bit == "Least"
-    if (
-        enable := _setting(analyzer, "Enable Line", r"Enable line is Active (Low|High)")
-    ) is not None:
-        options.cs_active_low = enable == "Low"
+    cpol = _choice(
+        analyzer,
+        "Clock State",
+        {
+            "Clock is Low when inactive (CPOL = 0)": 0,
+            "Clock is High when inactive (CPOL = 1)": 1,
+        },
+    )
+    cpha = _choice(
+        analyzer,
+        "Clock Phase",
+        {
+            "Data is Valid on Clock Leading Edge (CPHA = 0)": 0,
+            "Data is Valid on Clock Trailing Edge (CPHA = 1)": 1,
+        },
+    )
+    if cpol is not None or cpha is not None:
+        options.mode = 2 * (cpol or 0) + (cpha or 0)
+    if (width := analyzer.settings.get("Bits per Transfer")) is not None:
+        if _matches_label(width, "8 Bits per Transfer (Standard)"):
+            options.bits = 8
+        elif isinstance(width, str) and (
+            m := re.fullmatch(r"([1-9][0-9]*) Bits per Transfer", width)
+        ):
+            options.bits = int(m[1])
+        else:
+            raise ValueError(
+                f"analyzer {analyzer.label!r}: unrecognised Bits per Transfer {width!r}"
+            )
+    options.lsb_first = _choice(
+        analyzer,
+        "Significant Bit",
+        {
+            "Most Significant Bit First (Standard)": False,
+            "Least Significant Bit First": True,
+        },
+    )
+    active_low = _choice(
+        analyzer,
+        "Enable Line",
+        {
+            "Enable line is Active Low (Standard)": True,
+            "Enable line is Active High": False,
+        },
+    )
+    if active_low is not None:
+        options.cs_active_low = active_low
     return options
