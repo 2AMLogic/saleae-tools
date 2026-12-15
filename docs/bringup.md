@@ -130,6 +130,9 @@ uv run slt capture --profile examples/icepi-uart.toml \
 # Pulse widths and periods from exports, with no Logic 2 dependency:
 uv run slt timing captures/uart-001/digital_6.bin
 
+# Stage 1: check the pin-through registers (exit 1 on a reset or tracking mismatch, or no checked edge):
+uv run slt pin-through captures/pin-001 --channels 12,11,15,8,9 --latency 1
+
 # Stage 2: decode the loader's clocked serial, gated on MODE, and assert the shifted words:
 uv run slt syncserial captures/loader-001 --channels 12,11,10 --expect a5a5,1234
 
@@ -151,6 +154,7 @@ uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer 
 uv run slt syncserial captures/loader-001 --profile examples/icepi-loader.toml --expect a5a5,1234
 uv run slt spi captures/spi-001 --profile examples/icepi-spi.toml --expect 9f,00,00
 uv run slt i2c captures/i2c-001 --profile examples/icepi-i2c.toml --expect 3c:w:01,02,03
+uv run slt pin-through captures/pin-001 --profile examples/icepi-pin-through.toml --latency 1
 
 # Re-decode an existing .sal with edited analyzer settings; no device needed.
 uv run slt export captures/uart-001/capture.sal \
@@ -162,7 +166,9 @@ the profile's `[signals]` map and takes its settings from the analyzer of its
 type, so the decode matches what `decoded.csv` shows. `--baud`, `--mode` and the
 other flags still override the profile. `slt syncserial` has no analyzer to
 read; it takes `clk`, `serial_data` and `mode` from `icepi-loader.toml`, with
-bits, edge and enable polarity left to the flags. A setting the offline decoder
+bits, edge and enable polarity left to the flags. `slt pin-through` likewise
+takes `clk`, `ui_in_0`, `uo_out_0`, `rst_n` and, when the profile has it, `ena`
+from `icepi-pin-through.toml`. A setting the offline decoder
 cannot apply, such as 7-bit frames or an inverted line, exits 2 rather than
 decoding with other settings than Logic 2 used, as does `--profile` together
 with `--channels` or a list of channel files.
@@ -319,6 +325,29 @@ are the source for the intended tests:
 | 3: UART | Repeating `55 00 ff` at 115200 8N1, then 9600–1 Mbaud cases | Expected bytes, framing/parity errors, bit-width and frame drift against the reference test |
 | 4: SPI | Known bytes, initially slow, then modes 0–3 and SCLK up to f_clk/4 | CS boundaries, both data directions, CPOL/CPHA, high/low times |
 | 5: I²C | Known target address/data at 100 kHz, then 400 kHz | START/repeated START/STOP, ACK/NACK, high/low and setup/hold intervals |
+
+Stage 1 has no stock analyzer either: a pin-through is just a register. `slt
+pin-through` checks it offline instead (`examples/icepi-pin-through.toml` maps
+`clk = 12`, `ui_in_0 = 11`, `uo_out_0 = 15`, `rst_n = 8`, `ena = 9`).
+Selecting `ena` requires its export. For an ungated check, supply four channel
+numbers or files, or use a profile without `ena`. The check
+confirms that each active clock edge taken in reset produces `--reset-level`
+(0 by default; `rst_n` is read as active low unless `--reset-active-high`), and
+that the output follows the input by `--latency` register stages (1 by default),
+on the `--edge` chosen. Each edge's output is read just before the next active
+edge, so a real clock-to-out delay and a same-timestamp synthetic export are
+checked alike; the input, reset and enable are read just before each edge, as a
+register would capture them. An edge taken while `ena` is deasserted
+(`--enable-active-low` inverts it) is not a pipeline step, and tracking is only
+checked across consecutive steps, so a DUT that holds while disabled and one
+that keeps shifting both pass. A reset pulse between clock edges clears the
+tracking history. Comparisons resume after `--latency` consecutive enabled
+edges out of reset. The check exits 1 on any reset or tracking mismatch,
+reporting the first with its edge and time, and on a capture with no checked
+edge at all — an idle or unclocked capture, or one that never leaves reset or
+disable long enough to check — rather than passing vacuously. Like the other
+offline verbs it is synthetic-tested only; no pin-through capture from hardware
+has been verified.
 
 The loader is custom synchronous serial, so its example has no stock SPI
 analyzer. `slt syncserial` decodes it offline instead: it gates on MODE

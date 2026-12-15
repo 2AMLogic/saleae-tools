@@ -29,6 +29,7 @@ from saleae_tools.profile import (
     load_profile,
     loader_channels,
     parse_channels,
+    pin_through_channels,
     select_analyzer,
     spi_channels,
     spi_options,
@@ -121,6 +122,22 @@ def _resolve_channel_paths(
     if len(args.files) == count:
         return [Path(f) for f in args.files]
     raise ValueError(f"give {files_desc} or --channels DIR")
+
+
+def _pin_through_paths(args: argparse.Namespace) -> tuple[list[Path], Path | None]:
+    """(clk, input, output, reset) paths and the optional enable path, without ``--profile``."""
+    if args.channels is not None:
+        channels = parse_channels(args.channels)
+        if len(args.files) != 1 or len(channels) not in (4, 5):
+            raise ValueError("--channels needs one directory and four or five channel numbers")
+        paths = [Path(args.files[0]) / f"digital_{n}.bin" for n in channels]
+    elif len(args.files) in (4, 5):
+        paths = [Path(f) for f in args.files]
+    else:
+        raise ValueError(
+            "give four or five files (clk input output reset [enable]) or --channels DIR"
+        )
+    return paths[:4], paths[4] if len(paths) == 5 else None
 
 
 def _run_dir(args: argparse.Namespace) -> Path:
@@ -588,6 +605,72 @@ def cmd_i2c(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_pin_through(args: argparse.Namespace) -> int:
+    from saleae_tools.pinthrough import check
+
+    try:
+        if args.latency < 1:
+            raise ValueError("--latency must be at least 1")
+        if args.profile is not None:
+            run = _run_dir(args)
+            clk_c, in_c, out_c, rst_c, ena_c = pin_through_channels(_decode_profile(args))
+            paths = [run / f"digital_{n}.bin" for n in (clk_c, in_c, out_c, rst_c)]
+            enable_path = None if ena_c is None else run / f"digital_{ena_c}.bin"
+        else:
+            paths, enable_path = _pin_through_paths(args)
+        clk, inp, out, rst = (read_digital(p) for p in paths)
+        enable = read_digital(enable_path) if enable_path is not None else None
+        result = check(
+            clk,
+            inp,
+            out,
+            rst,
+            enable,
+            edge=args.edge,
+            latency=args.latency,
+            reset_active_high=args.reset_active_high,
+            reset_level=args.reset_level,
+            enable_active_high=not args.enable_active_low,
+        )
+    except (ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    report: dict[str, object] = {
+        "edge": args.edge,
+        "latency": args.latency,
+        "reset_active_high": args.reset_active_high,
+        "reset_level": args.reset_level,
+        "enable_active_high": None if enable is None else not args.enable_active_low,
+        "active_edges": result.active_edges,
+        "checked_edges": result.checked_edges,
+        "reset_checks": result.reset_checks,
+        "tracking_checks": result.tracking_checks,
+        "mismatches": result.mismatches,
+        "first_mismatch": asdict(result.first_mismatch) if result.first_mismatch else None,
+        "passed": result.passed,
+    }
+    if args.json:
+        _emit_json(report)
+    else:
+        print(
+            f"{result.active_edges} active edges, {result.reset_checks} reset checks, "
+            f"{result.tracking_checks} tracking checks, {result.mismatches} mismatches"
+        )
+        m = result.first_mismatch
+        if m is not None:
+            where = f"chunk {m.chunk}, edge {m.edge} at t={m.time_s:.6f}s: output {m.actual}, expected {m.expected}"
+            if m.kind == "reset":
+                print(f"first mismatch, {where}, with reset asserted at edge {m.source_edge}")
+            else:
+                print(
+                    f"first mismatch, {where}, from the input sampled at edge "
+                    f"{m.source_edge} (t={m.source_time_s:.6f}s)"
+                )
+        elif not result.passed:
+            print("no checked edges: idle or unclocked capture, or never out of reset and enabled")
+    return 0 if result.passed else 1
+
+
 def cmd_mcp_tools(args: argparse.Namespace) -> int:
     from saleae_tools.mcp import McpError, list_tools
 
@@ -816,6 +899,55 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_i2c)
+
+    s = sub.add_parser("pin-through", help="check the stage-1 pin-through exports (offline)")
+    s.add_argument(
+        "files",
+        nargs="+",
+        help="clk input output reset [enable] files, one directory with --channels, "
+        "or a run directory with --profile",
+    )
+    s.add_argument(
+        "--channels",
+        help="channel numbers clk,input,output,reset[,enable] of digital_N.bin in the directory "
+        "(examples/icepi-pin-through.toml: 12,11,15,8,9). Every selected export is required",
+    )
+    s.add_argument(
+        "--profile",
+        help="TOML bench profile with the clk, ui_in_0, uo_out_0 and rst_n signals, and ena "
+        "when the DUT has an enable (examples/icepi-pin-through.toml)",
+    )
+    s.add_argument(
+        "--edge",
+        choices=["rising", "falling"],
+        default="rising",
+        help="clock edge that clocks the register (default: rising)",
+    )
+    s.add_argument(
+        "--latency",
+        type=int,
+        default=1,
+        help="register stages from input to output, in clock edges (default: 1)",
+    )
+    s.add_argument(
+        "--reset-active-high",
+        action="store_true",
+        help="reset is asserted high (default: low, for rst_n)",
+    )
+    s.add_argument(
+        "--reset-level",
+        type=int,
+        choices=[0, 1],
+        default=0,
+        help="output level while reset is asserted (default: 0)",
+    )
+    s.add_argument(
+        "--enable-active-low",
+        action="store_true",
+        help="the enable line is asserted low (default: high, for ena)",
+    )
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_pin_through)
 
     s = sub.add_parser("mcp-tools", help="list tools exposed by the Logic 2 MCP server")
     s.add_argument("--url", default="http://127.0.0.1:10530")

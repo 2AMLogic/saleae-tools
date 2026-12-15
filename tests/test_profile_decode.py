@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from test_i2c import _Bus, _write_txn
+from test_pinthrough import _dut as pin_through_dut
 from test_spi import _signals as spi_signals
 from test_syncserial import _signals as loader_signals
 from test_uart import _chunk
@@ -97,6 +98,14 @@ def _spi_run(path, toml, signals, with_miso=True) -> Path:
 def _loader_run(path, toml, signals) -> Path:
     clk, data, mode = signals
     return _run_dir(path, load_profile(toml), clk=clk, serial_data=data, mode=mode)
+
+
+def _pin_through_run(path, toml, signals) -> Path:
+    clk, inp, out, rst, *rest = signals
+    exports = {"clk": clk, "ui_in_0": inp, "uo_out_0": out, "rst_n": rst}
+    if rest:
+        exports["ena"] = rest[0]
+    return _run_dir(path, load_profile(toml), **exports)
 
 
 def test_uart_profile_selects_between_two_analyzers(tmp_path, capsys):
@@ -383,11 +392,43 @@ def test_syncserial_profile_resolves_the_loader_signals(tmp_path, capsys):
     assert main([*base, "--bits", "8"]) == 0
 
 
+def test_pin_through_profile_resolves_the_stage_1_signals(tmp_path, capsys):
+    toml = _example("icepi-pin-through.toml")
+    inputs = [1, 0, 1, 1, 0, 1, 0]
+    run = _pin_through_run(tmp_path / "run", toml, pin_through_dut(inputs, enable=[1] * 7))
+    base = ["pin-through", str(run), "--profile", toml]
+    assert main([*base, "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["passed"] is True and rep["enable_active_high"] is True
+    assert rep["active_edges"] == 7 and rep["tracking_checks"] == 6 and rep["reset_checks"] == 0
+    assert main([*base, "--latency", "2"]) == 1
+    capsys.readouterr()
+    # A profile that names ena requires its export.
+    bare = _pin_through_run(tmp_path / "bare", toml, pin_through_dut(inputs, latency=2))
+    assert main(["pin-through", str(bare), "--profile", toml]) == 2
+    assert "digital_9.bin" in capsys.readouterr().err
+
+    ungated = tmp_path / "ungated.toml"
+    ungated.write_text("version = 1\n[signals]\nclk = 12\nui_in_0 = 11\nuo_out_0 = 15\nrst_n = 8\n")
+    bare_args = ["pin-through", str(bare), "--profile", str(ungated)]
+    assert main([*bare_args, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["enable_active_high"] is None
+    assert main([*bare_args, "--latency", "2"]) == 0
+    # The board profile names the input wire serial_data, so it cannot pin through.
+    assert main(["pin-through", str(run), "--profile", _example("icepi-board.toml")]) == 2
+    assert "ui_in_0" in capsys.readouterr().err
+
+
 def test_profile_decode_rejects_conflicting_arguments(tmp_path, capsys):
     board = _example("icepi-board.toml")
     run = tmp_path / "run"
     run.mkdir()
-    for verb, channels in (("spi", "0,1,2,3"), ("syncserial", "12,11,10"), ("i2c", "4,5")):
+    for verb, channels in (
+        ("spi", "0,1,2,3"),
+        ("syncserial", "12,11,10"),
+        ("i2c", "4,5"),
+        ("pin-through", "12,11,15,8"),
+    ):
         for profile_arg, channels_arg in ((board, channels), (board, ""), ("", channels)):
             assert main([verb, str(run), "--profile", profile_arg, "--channels", channels_arg]) == 2
             error = capsys.readouterr().err

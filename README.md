@@ -38,8 +38,9 @@ this package's Ruff checks.
 | `saleae_tools.spi` | stdlib | Offline SPI decoder (modes 0-3, word size, bit order) over `digital_N.bin` exports; reports MOSI/MISO words per CS transaction and counts truncated transactions and leftover bits. Synthetic-tested only; no iCEPi SPI capture has been verified. |
 | `saleae_tools.syncserial` | stdlib | Offline decoder for the program loader's custom synchronous serial interface (bring-up stage 2), which has no stock Logic 2 analyzer. A thin adapter over `saleae_tools.spi`: a required enable line gates each interval of fixed-width words, sampled on a selectable clock edge. Synthetic-tested only; no iCEPi loader capture has been verified. |
 | `saleae_tools.i2c` | stdlib | Offline I2C decoder (START / repeated START / STOP, 7-bit address, ACK/NACK per byte) over `digital_N.bin` exports; `--expect ADDR:w|r:BYTES` asserts one transaction, and a controller-NACKed final read byte is not a failure. Synthetic-tested only; no iCEPi I²C capture has been verified. |
+| `saleae_tools.pinthrough` | stdlib | Offline check for the bring-up stage 1 pin-through stub: over `clk`, `ui_in_0`, `uo_out_0`, `rst_n` and optional `ena` exports it verifies that reset forces the output level and that the output tracks the input by `--latency` clock edges, and exits 1 on a mismatch or a capture with no checked clock edge. Synthetic-tested only; no iCEPi pin-through capture has been verified. |
 | `saleae_tools.mcp` | stdlib | Enumerates the tools on Logic 2's built-in MCP server, since Saleae does not publish the list. |
-| `slt` CLI | | `info`, `dump`, `vcd`, `timing`, `uart`, `spi`, `syncserial`, `i2c`, `devices`, `capture`, `export`, `mcp-tools`. |
+| `slt` CLI | | `info`, `dump`, `vcd`, `timing`, `uart`, `spi`, `syncserial`, `i2c`, `pin-through`, `devices`, `capture`, `export`, `mcp-tools`. |
 | [`docs/survey.md`](docs/survey.md) | | The open source landscape as of 2026-09-21, with the reasoning behind the choices above. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | | Where the work stands, what comes next and what waits on the bench. |
 
@@ -90,6 +91,11 @@ slt syncserial captures/loader-001 --channels 12,11,10 --expect a5a5,1234
 # Decode I2C transactions (scl,sda from examples/icepi-i2c.toml) and assert one (exit 1 on mismatch, unexpected NACK or truncation)
 slt i2c captures/i2c-001 --channels 4,5 --expect 3c:w:01,02,03
 
+# Check the stage-1 pin-through (clk,ui_in_0,uo_out_0,rst_n[,ena] from examples/icepi-pin-through.toml):
+# reset forces the output level and the output follows the input by --latency clock edges
+# (exit 1 on a mismatch or a capture with no checked clock edge)
+slt pin-through captures/pin-001 --channels 12,11,15,8,9 --latency 1
+
 # The same decodes take the profile that captured the run in place of --channels and --baud:
 # channels come from [signals], settings from the matching analyzer, and a flag such as
 # --baud or --mode overrides the profile. --analyzer picks one of several analyzers of a type.
@@ -97,6 +103,7 @@ slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx
 slt spi captures/spi-001 --profile examples/icepi-spi.toml --expect 9f,00,00
 slt syncserial captures/loader-001 --profile examples/icepi-loader.toml --expect a5a5,1234
 slt i2c captures/i2c-001 --profile examples/icepi-i2c.toml --expect 3c:w:01,02,03
+slt pin-through captures/pin-001 --profile examples/icepi-pin-through.toml --latency 1
 
 # Trigger on board-1's event marker, saving all 16 channels and decoded buses
 uv run python scripts/capture-board.py --note 'test=bringup; RTL=<commit>'
@@ -127,7 +134,17 @@ for UART; `Clock State`/`Clock Phase` as the SPI mode, `Bits per Transfer`,
 `Significant Bit` and `Enable Line` for SPI. A setting the offline decoder cannot
 apply, such as 7-bit frames or an inverted line, exits 2 rather than decoding
 with other settings than Logic 2 used; so does `--profile` together with
-`--channels` or a list of channel files.
+`--channels` or a list of channel files. `slt syncserial` and `slt pin-through`
+have no analyzer to read; they take their channels straight from `[signals]`
+(`clk`, `serial_data`, `mode` for the loader; `clk`, `ui_in_0`, `uo_out_0`,
+`rst_n` and, when present, `ena` for the pin-through). `slt pin-through` reads
+each edge's output just before the next active edge, so a positive clock-to-out
+delay and a same-timestamp synthetic export check the same; its input, reset and
+enable are read just before each edge. Tracking skips disabled edges and
+resumes after enough fresh enabled edges to refill the pipeline after reset,
+including when reset pulses between edges. Every selected channel needs an
+export. For an ungated check, supply four channel numbers or files, or use a
+profile without `ena`.
 
 ## Enabling the servers in Logic 2
 

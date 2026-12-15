@@ -251,6 +251,21 @@ def loader_channels(profile: Profile) -> tuple[int, int, int]:
     )
 
 
+def pin_through_channels(profile: Profile) -> tuple[int, int, int, int, int | None]:
+    """The pin-through check's (clk, input, output, reset, enable) channels, from ``[signals]``.
+
+    Like the loader, pin-through has no stock analyzer. ``ena`` is optional:
+    None when the profile has no enable signal.
+    """
+    return (
+        _signal_channel(profile, "clk"),
+        _signal_channel(profile, "ui_in_0"),
+        _signal_channel(profile, "uo_out_0"),
+        _signal_channel(profile, "rst_n"),
+        profile.signals.get("ena"),
+    )
+
+
 @dataclass
 class UartOptions:
     """What an ``Async Serial`` analyzer says about decoding; None: it does not say."""

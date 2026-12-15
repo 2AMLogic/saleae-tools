@@ -36,9 +36,6 @@ Not done:
 
 - **No capture of real protocol traffic has been verified.** Every decoder
   result so far comes from exports written by `binexport.write_digital`.
-- **Bench stage 1** (pin-through) has a probe profile in `examples/` but no
-  offline check that can pass or fail a capture; stages 2 and 5 got theirs
-  when `slt syncserial` (#38) and `slt i2c` (#44) landed.
 - **Build step 5** (headless server) and **build step 6** (`extensions/`, which
   holds only `.gitkeep`) have not started.
 - The package is `0.1.0` in `pyproject.toml`, with no tag and no release.
@@ -85,10 +82,15 @@ written; the number is cited in the item.
 
 ## Next
 
-5. **Pin-through check (bench stage 1).** A verb that confirms an output
-   export follows an input export by the expected number of clock edges and
-   that reset forces the expected output level. Unblocked by item 2, which
-   supplies the clock-edge sampling this needs.
+5. **Pin-through check (bench stage 1) — #91, landed 2026-12-15.**
+   A verb that confirms an output export follows an input export by the
+   expected number of clock edges and that reset forces the expected output
+   level. `slt pin-through` (`pinthrough.py`) reads `clk`, `ui_in_0`,
+   `uo_out_0`, `rst_n` and the optional `ena` from `examples/icepi-pin-through.toml`
+   or `--channels`, checks reset enforcement and `--latency`-edge tracking,
+   and exits 1 on a mismatch or a capture with no checked clock edge. It was
+   unblocked by item 2, the clock-edge sampling. Synthetic-tested only.
+   Blocked by: nothing.
 6. **Profile-driven offline decode — #87, landed 2026-12-15.**
    `slt uart`, `slt spi` and the new verbs take `--profile` plus a run directory
    and resolve channels and analyzer settings from the TOML, instead of repeating
