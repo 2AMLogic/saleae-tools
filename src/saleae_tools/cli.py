@@ -6,8 +6,10 @@ import argparse
 import json
 import math
 import sys
+import tomllib
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from saleae_tools import __version__
 from saleae_tools.binexport import (
@@ -17,7 +19,22 @@ from saleae_tools.binexport import (
     read_export,
 )
 from saleae_tools.expect import Match, match_expected
-from saleae_tools.profile import Profile, Trigger, load_profile, parse_channels
+from saleae_tools.profile import (
+    Analyzer,
+    Profile,
+    SpiOptions,
+    Trigger,
+    UartOptions,
+    i2c_channels,
+    load_profile,
+    loader_channels,
+    parse_channels,
+    select_analyzer,
+    spi_channels,
+    spi_options,
+    uart_channel,
+    uart_options,
+)
 from saleae_tools.vcd import write_vcd
 
 
@@ -104,6 +121,47 @@ def _resolve_channel_paths(
     if len(args.files) == count:
         return [Path(f) for f in args.files]
     raise ValueError(f"give {files_desc} or --channels DIR")
+
+
+def _run_dir(args: argparse.Namespace) -> Path:
+    """The run directory ``--profile`` reads, after rejecting what it replaces."""
+    if getattr(args, "channels", None):
+        raise ValueError("--profile takes its channels from the TOML; drop --channels")
+    targets = getattr(args, "files", None) or [args.file]  # uart has one `file` positional
+    if len(targets) != 1:
+        raise ValueError("--profile takes one run directory, not channel files")
+    if not Path(targets[0]).is_dir():
+        raise ValueError(f"--profile needs a run directory, not {targets[0]!r}")
+    return Path(targets[0])
+
+
+def _decode_profile(args: argparse.Namespace) -> Profile:
+    """The ``--profile`` TOML for an offline decoder."""
+    try:
+        return load_profile(args.profile)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise ValueError(f"cannot read profile {args.profile}: {e}") from e
+
+
+def _profile_analyzer(args: argparse.Namespace, name: str) -> tuple[Path, Analyzer] | None:
+    """(run directory, the profile's ``name`` analyzer) under ``--profile``, else None."""
+    if args.profile is None:
+        if args.analyzer:
+            raise ValueError("--analyzer selects among a profile's analyzers; give --profile")
+        return None
+    run = _run_dir(args)
+    return run, select_analyzer(_decode_profile(args), name, args.analyzer)
+
+
+def _resolve_options(
+    args: argparse.Namespace, defaults: dict[str, Any], options: UartOptions | SpiOptions
+) -> None:
+    """Set each decoder option to its explicit flag, else the profile's, else the default."""
+    for key, default in defaults.items():
+        value = getattr(args, key)
+        if value is None:
+            value = getattr(options, key, None)
+        setattr(args, key, default if value is None else value)
 
 
 def _parse_hex_words(text: str | None, flag: str, bits: int = 8) -> list[int] | None:
@@ -266,13 +324,23 @@ def cmd_uart(args: argparse.Namespace) -> int:
             raise ValueError("--expect bytes must be 00..ff")
         if expected == []:
             raise ValueError("--expect is empty")
+        path, options, analyzer = args.file, UartOptions(), None
+        if (selected := _profile_analyzer(args, "Async Serial")) is not None:
+            run, analyzer = selected
+            path = str(run / f"digital_{uart_channel(analyzer)}.bin")
+            options = uart_options(analyzer)
+        _resolve_options(args, {"baud": None, "parity": "none", "stop_bits": 1}, options)
+        if args.baud is None:
+            if analyzer is None:
+                raise ValueError("--baud is required without --profile")
+            raise ValueError(
+                f'analyzer {analyzer.label!r} sets no "Bit Rate (Bits/s)"; give --baud'
+            )
         if args.baud_tolerance is not None and not (
             math.isfinite(args.baud_tolerance) and args.baud_tolerance > 0
         ):
             raise ValueError("--baud-tolerance must be a positive finite relative error")
-        result = decode(
-            read_digital(args.file), args.baud, parity=args.parity, stop_bits=args.stop_bits
-        )
+        result = decode(read_digital(path), args.baud, parity=args.parity, stop_bits=args.stop_bits)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -286,7 +354,7 @@ def cmd_uart(args: argparse.Namespace) -> int:
     # leaves its real bit and decoding starts to fail.
     worst_drift = None if baud_error is None else (n_bits - 0.5) * abs(baud_error)
     report: dict[str, object] = {
-        "path": args.file,
+        "path": path,
         "baud": args.baud,
         "measured_bit_time_s": result.bit_time_s,
         "measured_baud": measured_baud,
@@ -330,15 +398,38 @@ def cmd_spi(args: argparse.Namespace) -> int:
     from saleae_tools.spi import decode
 
     try:
-        paths = _resolve_channel_paths(args, 4, "four names", "four files (sclk mosi miso cs_n)")
+        options, miso_path = SpiOptions(), None
+        if (selected := _profile_analyzer(args, "SPI")) is not None:
+            run, analyzer = selected
+            sclk_c, mosi_c, miso_c, cs_c = spi_channels(analyzer)
+            paths = [run / f"digital_{n}.bin" for n in (sclk_c, mosi_c, cs_c)]
+            miso_path = None if miso_c is None else run / f"digital_{miso_c}.bin"
+            options = spi_options(analyzer)
+        else:
+            paths = _resolve_channel_paths(
+                args, 4, "four names", "four files (sclk mosi miso cs_n)"
+            )
+            miso_path = paths.pop(2)
+        _resolve_options(args, {"mode": 0, "bits": 8, "lsb_first": False}, options)
         expected = _parse_hex_words(args.expect, "--expect", bits=args.bits)
         expected_miso = _parse_hex_words(args.expect_miso, "--expect-miso", bits=args.bits)
-        sclk, mosi, cs_n = (read_digital(paths[i]) for i in (0, 1, 3))
-        miso = None if args.channels and not paths[2].exists() else read_digital(paths[2])
+        sclk, mosi, cs_n = (read_digital(p) for p in paths)
+        # A directory (--channels, --profile) may omit the MISO file: that means
+        # no MISO. Four explicit files must all exist.
+        miso = None
+        if miso_path is not None and (miso_path.exists() or not (args.channels or args.profile)):
+            miso = read_digital(miso_path)
         if expected_miso is not None and miso is None:
             raise ValueError("--expect-miso needs a MISO capture")
         result = decode(
-            sclk, mosi, miso, cs_n, mode=args.mode, bits=args.bits, msb_first=not args.lsb_first
+            sclk,
+            mosi,
+            miso,
+            cs_n,
+            mode=args.mode,
+            bits=args.bits,
+            msb_first=not args.lsb_first,
+            cs_active_low=options.cs_active_low,
         )
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -376,9 +467,13 @@ def cmd_syncserial(args: argparse.Namespace) -> int:
     from saleae_tools.syncserial import decode
 
     try:
-        paths = _resolve_channel_paths(
-            args, 3, "three channel numbers", "three files (clk data enable)"
-        )
+        if args.profile:
+            run = _run_dir(args)
+            paths = [run / f"digital_{n}.bin" for n in loader_channels(_decode_profile(args))]
+        else:
+            paths = _resolve_channel_paths(
+                args, 3, "three channel numbers", "three files (clk data enable)"
+            )
         expected = _parse_hex_words(args.expect, "--expect", bits=args.bits)
         clk, data, enable = (read_digital(path) for path in paths)
         result = decode(
@@ -433,7 +528,11 @@ def cmd_i2c(args: argparse.Namespace) -> int:
     from saleae_tools.i2c import decode, match_transaction, parse_expect
 
     try:
-        paths = _resolve_channel_paths(args, 2, "two channel numbers", "two files (scl sda)")
+        if (selected := _profile_analyzer(args, "I2C")) is not None:
+            run, analyzer = selected
+            paths = [run / f"digital_{n}.bin" for n in i2c_channels(analyzer)]
+        else:
+            paths = _resolve_channel_paths(args, 2, "two channel numbers", "two files (scl sda)")
         expected = parse_expect(args.expect) if args.expect else None
         scl, sda = (read_digital(path) for path in paths)
         result = decode(scl, sda)
@@ -596,10 +695,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_timing)
 
     s = sub.add_parser("uart", help="decode UART bytes from a digital export (offline)")
-    s.add_argument("file")
-    s.add_argument("--baud", type=float, required=True)
-    s.add_argument("--parity", choices=["none", "even", "odd"], default="none")
-    s.add_argument("--stop-bits", type=int, choices=[1, 2], default=1)
+    s.add_argument("file", help="digital export file, or a run directory with --profile")
+    s.add_argument(
+        "--baud", type=float, help="bits/s; required unless the profile analyzer sets it"
+    )
+    s.add_argument(
+        "--parity", choices=["none", "even", "odd"], help="default: none, or the profile's"
+    )
+    s.add_argument("--stop-bits", type=int, choices=[1, 2], help="default: 1, or the profile's")
     s.add_argument("--expect", help="comma-separated hex bytes expected to repeat, e.g. 55,00,ff")
     s.add_argument(
         "--baud-tolerance",
@@ -607,21 +710,41 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ERR",
         help="exit 1 when |measured baud error| exceeds this relative tolerance (e.g. 0.02)",
     )
+    s.add_argument(
+        "--profile",
+        help="TOML bench profile: take the channel and settings from its Async Serial analyzer",
+    )
+    s.add_argument(
+        "--analyzer", help="label of the profile analyzer to decode with, when it has several"
+    )
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_uart)
 
     s = sub.add_parser("spi", help="decode SPI words from digital exports (offline)")
     s.add_argument(
-        "files", nargs="+", help="sclk mosi miso cs_n files, or one directory with --channels"
+        "files",
+        nargs="+",
+        help="sclk mosi miso cs_n files, one directory with --channels, or a run directory with --profile",
     )
     s.add_argument(
         "--channels",
         help="channel numbers sclk,mosi,miso,cs_n of digital_N.bin in the directory "
         "(examples/icepi-spi.toml: 0,1,2,3); a missing MISO file means no MISO",
     )
-    s.add_argument("--mode", type=int, choices=[0, 1, 2, 3], default=0)
-    s.add_argument("--bits", type=int, default=8)
-    s.add_argument("--lsb-first", action="store_true")
+    s.add_argument(
+        "--profile", help="TOML bench profile: take the channels and settings from its SPI analyzer"
+    )
+    s.add_argument(
+        "--analyzer", help="label of the profile analyzer to decode with, when it has several"
+    )
+    s.add_argument("--mode", type=int, choices=[0, 1, 2, 3], help="default: 0, or the profile's")
+    s.add_argument("--bits", type=int, help="bits per word (default: 8, or the profile's)")
+    s.add_argument(
+        "--lsb-first",
+        action="store_true",
+        default=None,
+        help="default: MSB first, or the profile's",
+    )
     s.add_argument(
         "--expect", help="comma-separated hex MOSI words expected to repeat, e.g. 9f,00,00"
     )
@@ -634,12 +757,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="decode clocked-serial words from digital exports (offline; the loader, not SPI)",
     )
     s.add_argument(
-        "files", nargs="+", help="clk data enable files, or one directory with --channels"
+        "files",
+        nargs="+",
+        help="clk data enable files, one directory with --channels, or a run directory with --profile",
     )
     s.add_argument(
         "--channels",
         help="channel numbers clk,data,enable of digital_N.bin in the directory "
         "(examples/icepi-loader.toml: 12,11,10)",
+    )
+    s.add_argument(
+        "--profile",
+        help="TOML bench profile with the loader's clk, serial_data and mode signals "
+        "(examples/icepi-loader.toml)",
     )
     s.add_argument("--bits", type=int, default=16)
     s.add_argument("--lsb-first", action="store_true")
@@ -659,11 +789,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_syncserial)
 
     s = sub.add_parser("i2c", help="decode I2C transactions from digital exports (offline)")
-    s.add_argument("files", nargs="+", help="scl sda files, or one directory with --channels")
+    s.add_argument(
+        "files",
+        nargs="+",
+        help="scl sda files, one directory with --channels, or a run directory with --profile",
+    )
     s.add_argument(
         "--channels",
         help="channel numbers scl,sda of digital_N.bin in the directory "
         "(examples/icepi-i2c.toml: 4,5)",
+    )
+    s.add_argument("--profile", help="TOML bench profile: take the channels from its I2C analyzer")
+    s.add_argument(
+        "--analyzer", help="label of the profile analyzer to decode with, when it has several"
     )
     s.add_argument(
         "--expect",

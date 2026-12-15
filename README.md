@@ -32,7 +32,7 @@ this package's Ruff checks.
 | `saleae_tools.binexport` | stdlib | Reads and writes Logic 2 binary exports, format versions 0 and 1, digital and analog. v0 files are exposed as single-chunk v1 so callers handle one shape. |
 | `saleae_tools.vcd` | stdlib | `digital_*.bin` to one VCD for GTKWave / Surfer. Gaps between chunks render as `x`. |
 | `saleae_tools.automation` | `logic2-automation` (extra) | Connect or launch, list devices, timed/edge-triggered capture, binary export. |
-| `saleae_tools.profile` / `session` | stdlib / automation extra for live runs | TOML signal maps and analyzer settings; capture/export bundles with run metadata and artifact hashes. |
+| `saleae_tools.profile` / `session` | stdlib / automation extra for live runs | TOML signal maps and analyzer settings, resolved for capture and for the offline decoders' `--profile`; capture/export bundles with run metadata and artifact hashes. |
 | `saleae_tools.timing` | stdlib | Complete pulse widths and like-edge periods, excluding chunk gaps and partial boundary pulses. Optional min/max bounds turn a measurement into a pass/fail check. |
 | `saleae_tools.uart` | stdlib | Offline UART frame decoder (parity, stop bits, framing errors) and repeating-pattern check; measures bit time, baud error and worst per-frame drift (in bits, where 0.5 is the mis-decode threshold) from intra-frame edges, excluding frames with too short an edge baseline; chunk-cut frames are counted as truncated. |
 | `saleae_tools.spi` | stdlib | Offline SPI decoder (modes 0-3, word size, bit order) over `digital_N.bin` exports; reports MOSI/MISO words per CS transaction and counts truncated transactions and leftover bits. Synthetic-tested only; no iCEPi SPI capture has been verified. |
@@ -90,6 +90,14 @@ slt syncserial captures/loader-001 --channels 12,11,10 --expect a5a5,1234
 # Decode I2C transactions (scl,sda from examples/icepi-i2c.toml) and assert one (exit 1 on mismatch, unexpected NACK or truncation)
 slt i2c captures/i2c-001 --channels 4,5 --expect 3c:w:01,02,03
 
+# The same decodes take the profile that captured the run in place of --channels and --baud:
+# channels come from [signals], settings from the matching analyzer, and a flag such as
+# --baud or --mode overrides the profile. --analyzer picks one of several analyzers of a type.
+slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx --expect 55,00,ff
+slt spi captures/spi-001 --profile examples/icepi-spi.toml --expect 9f,00,00
+slt syncserial captures/loader-001 --profile examples/icepi-loader.toml --expect a5a5,1234
+slt i2c captures/i2c-001 --profile examples/icepi-i2c.toml --expect 3c:w:01,02,03
+
 # Trigger on board-1's event marker, saving all 16 channels and decoded buses
 uv run python scripts/capture-board.py --note 'test=bringup; RTL=<commit>'
 
@@ -111,6 +119,15 @@ Capture/export directories must be new or empty. `--note` records firmware
 revision, test case and wiring in `run.json`; `--json` prints that manifest.
 `--headless` requires the preview client described in the survey; the regular
 PyPI client uses the running GUI automation server.
+
+With `--profile`, a decoder's positional argument is the run directory. It reads
+each `digital_<n>.bin` through the profile's `[signals]` map and takes its
+settings from the analyzer of its type: `Bit Rate`, `Parity Bit` and `Stop Bits`
+for UART; `Clock State`/`Clock Phase` as the SPI mode, `Bits per Transfer`,
+`Significant Bit` and `Enable Line` for SPI. A setting the offline decoder cannot
+apply, such as 7-bit frames or an inverted line, exits 2 rather than decoding
+with other settings than Logic 2 used; so does `--profile` together with
+`--channels` or a list of channel files.
 
 ## Enabling the servers in Logic 2
 

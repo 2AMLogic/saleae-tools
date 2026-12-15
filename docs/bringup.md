@@ -145,10 +145,27 @@ uv run slt spi captures/spi-001 --channels 0,1,2,3 --mode 0 --expect 9f,00,00
 # Stage 5: decode I2C transactions and assert one (exit 1 on mismatch, unexpected NACK or truncation):
 uv run slt i2c captures/i2c-001 --channels 4,5 --expect 3c:w:01,02,03
 
+# Each decode also takes the profile that captured the run instead of --channels and --baud.
+# --analyzer picks between icepi-uart.toml's two Async Serial analyzers:
+uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx --expect 55,00,ff
+uv run slt syncserial captures/loader-001 --profile examples/icepi-loader.toml --expect a5a5,1234
+uv run slt spi captures/spi-001 --profile examples/icepi-spi.toml --expect 9f,00,00
+uv run slt i2c captures/i2c-001 --profile examples/icepi-i2c.toml --expect 3c:w:01,02,03
+
 # Re-decode an existing .sal with edited analyzer settings; no device needed.
 uv run slt export captures/uart-001/capture.sal \
   --profile examples/icepi-uart.toml -o captures/uart-001-redecode --vcd --json
 ```
+
+With `--profile` a decoder takes the run directory, reads each channel through
+the profile's `[signals]` map and takes its settings from the analyzer of its
+type, so the decode matches what `decoded.csv` shows. `--baud`, `--mode` and the
+other flags still override the profile. `slt syncserial` has no analyzer to
+read; it takes `clk`, `serial_data` and `mode` from `icepi-loader.toml`, with
+bits, edge and enable polarity left to the flags. A setting the offline decoder
+cannot apply, such as 7-bit frames or an inverted line, exits 2 rather than
+decoding with other settings than Logic 2 used, as does `--profile` together
+with `--channels` or a list of channel files.
 
 Each output directory must be new or empty. A run writes:
 
