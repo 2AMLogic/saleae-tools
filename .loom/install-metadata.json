@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.136",
-  "loom_commit": "2b5bb2fbbf08de46a5bff323c0b68d99c3175e4f",
+  "loom_version": "0.20.144",
+  "loom_commit": "c360ba3ab1dd45e61e470838eaa199f7d4c84ce7",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -827,8 +827,12 @@
     ".loom/hooks/roll-pause.sh",
     ".loom/scripts/tests/test-judge-spec-reconcile.sh",
     ".loom/scripts/tests/test-judge-tdd-merge-base.sh",
-    ".loom/scripts/tests/test-sweep-auto-stack.sh"
+    ".loom/scripts/tests/test-sweep-auto-stack.sh",
+    ".loom/scripts/tests/test-champion-capped-hold-routing.sh",
+    ".loom/scripts/tests/test-ci-suite-manifest-installed-layout.sh",
+    ".loom/scripts/tests/test-spawn-codex-session-mount-stale.sh",
+    ".loom/scripts/tests/test-write-scope.sh"
   ],
-  "requires_daemon": "0.20.123",
-  "last_resync": "2026-12-14"
+  "requires_daemon": "0.20.141",
+  "last_resync": "2026-12-16"
 }
