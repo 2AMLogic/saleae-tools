@@ -4,6 +4,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ## Entries
 
+### 2026-12-17
+
+- **PR #95**: Bump Repo Skills 0.26.1 -> 0.29.20
+
 ### 2026-12-15
 
 - **PR #93**: feat: add slt pin-through, an offline stage-1 register check
