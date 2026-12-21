@@ -7,14 +7,25 @@ The idea is the same as `kicad-tools` and `klayout-tools`: every command has a
 machine-readable output, nothing needs a GUI click, and captures land in the
 same viewer as the RTL simulation traces.
 
-**Status: pre-alpha, 2026-09-22.** Fixed board-1 probe profiles, edge-triggered
+**Status: pre-alpha, 2026-12-21.** Fixed board-1 probe profiles, edge-triggered
 capture with a timeout, decoded CSV, named VCD, saved-capture re-export and
-run manifests are ready for iCEPi bench work.
-SPI/UART/I²C analyzer setup and exports have been exercised through Logic
-2.4.46 with a Logic Pro 16; the FPGA has not arrived, so protocol traffic and
-board wiring remain unverified. Parsers, timing measurements and lifecycle
-error handling have synthetic/mock tests. The MCP server exposes 15 tools,
-listed in `docs/mcp.md`.
+run manifests are ready for iCEPi bench work. Each of the five bring-up
+stages has an offline check that exits 1 when it fails: `slt pin-through`
+(stage 1), `slt syncserial` (stage 2, the program loader), `slt uart`
+(stage 3), `slt spi` (stage 4) and `slt i2c` (stage 5). The command for each
+is under [Use](#use) and, stage by stage, in the bring-up guide's
+[Capture, decode, inspect](docs/bringup.md#capture-decode-inspect).
+
+The five checks, the parsers, timing measurements and lifecycle error
+handling have synthetic/mock tests only. The checks' inputs so far are
+exports written by `binexport.write_digital`; none has been verified on a
+capture from hardware. The hardware evidence on file is a Logic Pro 16 smoke
+test on 2026-09-21 through Logic 2.4.46: SPI/UART/I²C analyzer setup and
+exports on flat probe inputs, with no protocol traffic. No iCEPi capture is
+on file, so real protocol traffic, board wiring and live trigger completion
+still await documented verification; see
+[Validation before hardware arrival](docs/bringup.md#validation-before-hardware-arrival).
+The MCP server exposes 15 tools, listed in `docs/mcp.md`.
 
 Start with the [iCEPi + Raspberry Pi bring-up guide](docs/bringup.md) and the
 editable [bench profiles](examples/).

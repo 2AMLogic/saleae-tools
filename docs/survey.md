@@ -130,15 +130,16 @@ DSLogic U3Pro16 (DreamSourceLab) ships with DSView, an open sigrok fork:
 https://tomverbeure.github.io/2025/04/12/DSLogic-U3Pro16-Teardown.html.
 Not needed; the Logic Pro 16 plus the routes above covers the job.
 
-## What this repo builds, in order (updated 2026-09-22)
+## What this repo builds, in order (updated 2026-12-21)
 
 1. **Export parser + VCD bridge** (done, synthetic tests). Bench captures next
    to Verilator/cocotb traces in Surfer or GTKWave.
 2. **Capture and re-export over the automation API** (real Logic Pro 16
-   smoke-tested through Logic 2.4.46). Named TOML profiles, UART/SPI/I²C
-   analyzer tables, raw/VCD/`.sal` artifacts, settings and hashes in `run.json`.
-   `slt export` loads `.sal` through the API; `slt timing` measures complete
-   pulses offline. No iCEPi traffic has been verified yet.
+   smoke-tested through Logic 2.4.46 on 2026-09-21, on flat probe inputs).
+   Named TOML profiles, UART/SPI/I²C analyzer tables, raw/VCD/`.sal` artifacts,
+   settings and hashes in `run.json`. `slt export` loads `.sal` through the
+   API; `slt timing` measures complete pulses offline, and its optional bounds
+   can fail a run. No iCEPi traffic has been verified yet.
 3. **iCEPi + Raspberry Pi bring-up**: confirm wrapper pin assignments, start
    with pin-through and repeating UART traffic, then loader/SPI/I²C tests.
    See [the bench workflow](bringup.md) and `examples/`. Board-1 is the reference
@@ -146,8 +147,16 @@ Not needed; the Logic Pro 16 plus the routes above covers the job.
    now have pre/post window settings, a bounded wait, and timestamped bundles
    via `scripts/capture-board.py`. Trigger completion/timeouts have synthetic
    gRPC tests; the live API timed out on 2026-09-22, so live trigger validation
-   remains pending. Remote stimulus coordination and protocol assertions are
-   follow-on work.
+   remains pending. Each of the five bench stages has an offline check that
+   exits 1 when it fails: `slt pin-through` (stage 1), `slt syncserial`
+   (stage 2, the loader), `slt uart` (stage 3), `slt spi` (stage 4) and
+   `slt i2c` (stage 5). The command for each is in the bench workflow under
+   [Capture, decode, inspect](bringup.md#capture-decode-inspect). All five are
+   tested on synthetic exports only. That is separate evidence from the step 2
+   smoke test, which used the real analyzer on flat inputs and carried no
+   protocol traffic; no check has been verified on a capture from the board.
+   Remote stimulus coordination, per-transaction timing masks and simulation
+   alignment remain follow-on work.
 4. **MCP** (done): Logic 2 registered, 15 tools recorded in `docs/mcp.md`.
 5. **Headless server** in CI on the Mac captain (pending): fetch the 1.1.0
    preview, `slt capture --headless`. Current bench work uses the GUI server.

@@ -432,7 +432,12 @@ def cmd_uart(args: argparse.Namespace) -> int:
     baud_error = None if measured_baud is None else measured_baud / args.baud - 1.0
     # A fraction of a measured bit period; 0.5 is where the last sampled bit
     # leaves its real bit and decoding starts to fail.
-    worst_drift = None if baud_error is None else (n_bits - 0.5) * abs(baud_error)
+    frame_drifts = [
+        (n_bits - 0.5) * abs((1.0 / f.bit_time_s) / args.baud - 1.0)
+        for f in frames
+        if f.bit_time_s is not None
+    ]
+    worst_drift = max(frame_drifts) if frame_drifts else None
     report: dict[str, object] = {
         "path": path,
         "baud": args.baud,

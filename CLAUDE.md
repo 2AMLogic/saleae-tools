@@ -30,6 +30,12 @@
   together and prove it with
   `diff <(sed '/^<!-- BEGIN/,$d' AGENTS.md) <(sed '/^<!-- BEGIN/,$d' CLAUDE.md)` — empty = in sync.
 
+## Direction
+
+Where this project is going, and what is next, is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+Read it before proposing or planning work. `WORK_PLAN.md` is a generated
+snapshot of the tracker, not direction.
+
 <!-- BEGIN REPO-SKILLS -->
 This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.29.20 installed —
 general repository hygiene and environment commands invoked as `/repo:<command>`. Run

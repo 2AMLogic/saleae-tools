@@ -406,6 +406,29 @@ def test_uart_baud_drift_wide_frame(tmp_path, capsys):
     assert rep["worst_drift_bits"] == pytest.approx(11.5 * 0.03, abs=1e-6)
 
 
+def test_uart_drift_mixed_rate_frames(tmp_path, capsys):
+    from test_uart import _chunk
+
+    p = tmp_path / "digital_mixed.bin"
+    be.write_digital(
+        p,
+        be.DigitalExport(
+            1,
+            [_chunk([0x55], 115200, scale=0.97), _chunk([0x55], 115200, scale=1.03, start=1.0)],
+        ),
+    )
+    assert main(["uart", str(p), "--baud", "115200", "--expect", "55", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["frame_count"] == 2 and rep["frames_excluded"] == 0
+    assert rep["expect"]["matched"] is True
+    assert rep["baud_error"] == pytest.approx(0, abs=1e-9)
+    assert rep["worst_drift_bits"] == pytest.approx(9.5 * (1 / 0.97 - 1), abs=1e-6)
+    assert rep["worst_drift_bits"] == pytest.approx(0.294, abs=5e-4)
+    assert main(["uart", str(p), "--baud", "115200"]) == 0
+    assert "worst drift 0.294 bits" in capsys.readouterr().out
+    assert main(["uart", str(p), "--baud", "115200", "--baud-tolerance", "0.02"]) == 0
+
+
 def test_uart_bad_expect_and_no_expect(tmp_path, capsys):
     f = _uart_file(tmp_path, [0x41])
     assert main(["uart", f, "--baud", "115200"]) == 0
