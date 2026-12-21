@@ -2,13 +2,18 @@
 
 Agent-friendly tools for the Saleae Logic Pro 16: read Logic 2 exports, bridge
 them to VCD, drive captures without a GUI click, and assert on what was
-captured, for FPGA bring-up work.
+captured, for FPGA bring-up work. The work is driving toward each of the five
+bench stages in [`bringup.md`](bringup.md) (pin-through, loader, UART, SPI,
+I2C) being captured from the board and passed or failed by an `slt` verb with a
+machine-readable result. Each of the five stages has an offline check on
+`main` with synthetic tests. All five still await verification on real traffic.
 
-Status as of 2026-11-13, `main` @ `b96e689`.
+Status as of 2026-12-21, `main` @ `3a47ea5`.
 
 `WORK_PLAN.md` is a generated view of tracker labels; this file says what comes
 next and why, using the build order in [`survey.md`](survey.md) and the five
-bench stages in [`bringup.md`](bringup.md).
+bench stages in [`bringup.md`](bringup.md). The evidence of record is the code
+and `tests/`, the README's table of pieces, and the two documents above.
 
 ## Where it stands
 
@@ -26,114 +31,128 @@ Python 3.12 and 3.13, `.github/workflows/ci.yml`):
 - **Edge-triggered capture** with pre/post windows and a bounded wait, plus
   `scripts/capture-board.py`. Covered by a synthetic gRPC server; the live API
   timed out on 2026-09-22, so a live trigger run is still owed.
-- **Offline measurement and assertion verbs.** `slt timing` (`timing.py`),
-  `slt uart --expect` (`uart.py`, PR #8, bench stage 3) and `slt spi --expect`
-  (`spi.py`, PR #13, bench stage 4). All three are synthetic-tested only.
+- **An offline check for every bench stage.** Each check uses a stdlib-only
+  module. All five `slt` verbs print JSON with `--json` and exit 1 on a failed
+  assertion.
+
+  | Bench stage | Verb | Module | Landed |
+  |---|---|---|---|
+  | 1: pin-through | `slt pin-through` | `pinthrough.py` | #91 via #93, 2026-12-15 |
+  | 2: loader | `slt syncserial --expect` | `syncserial.py` | #28 via #38, 2026-11-14 |
+  | 3: UART | `slt uart --expect`, `--baud-tolerance` | `uart.py` | #7 via #8; pooled baud measurement #30 via #47, 2026-11-15; worst per-frame drift open in #99 |
+  | 4: SPI | `slt spi --expect` | `spi.py` | #12 via #13, 2026-11-07 |
+  | 5: I2C | `slt i2c --expect` | `i2c.py` | #27 via #44, 2026-11-15 |
+
+- **Bounds on `slt timing`** (`timing.py`), so a pulse-width or period
+  measurement can fail a run (#29 via #35, 2026-11-15).
+- **Profile-driven offline decode.** `slt uart`, `slt spi`, `slt syncserial`
+  and `slt i2c` take `--profile` plus a run directory and resolve channels and
+  analyzer settings from the TOML (#87 via #88). `slt pin-through` gained
+  profile support in #93. Both landed on 2026-12-15 and are covered by
+  `tests/test_profile_decode.py`.
 - **Build step 4, MCP.** `slt mcp-tools` lists Logic 2's MCP tools;
   `docs/mcp.md` records the 15 found.
 
 Not done:
 
 - **No capture of real protocol traffic has been verified.** Every decoder
-  result so far comes from exports written by `binexport.write_digital`.
-- **Build step 5** (headless server) and **build step 6** (`extensions/`, which
-  holds only `.gitkeep`) have not started.
+  result so far comes from exports written by `binexport.write_digital`. The
+  README marks the SPI, loader, I2C and pin-through modules "synthetic-tested
+  only", and `bringup.md` says the same of `slt uart`.
+- **Build step 5** (headless server): `slt capture --headless` exists as a
+  flag, but `survey.md` still lists the step as pending, and nothing here
+  records a run against Saleae's preview server.
+- **Build step 6**: `extensions/` holds only `.gitkeep`.
 - The package is `0.1.0` in `pyproject.toml`, with no tag and no release.
 
-The tracker carries open work: the four Now items below were filed as
-issues #27, #28, #29 and #30 as this roadmap was written, and further
-follow-up issues and pull requests have accumulated since.
+Every item the previous roadmap listed under Now has landed, with one gap. Its
+stage 3 item asked for the worst per-frame sampling drift, and `slt uart`
+derives that figure from the baud pooled over all frames, so frames running
+fast and slow can cancel (#99). The two items below are what that roadmap left
+unstarted; #100 and #101 now track them. The other open issues are #102, a
+proposal to fold `_pin_through_paths` into `_resolve_channel_paths`, and #21,
+an automated merge-hold digest.
 
 ## Now
 
-Each fits one pull request, needs no hardware and follows
-the pattern of `uart.py` and `spi.py`: a stdlib-only module, fixtures from
-`binexport.write_digital`, a `slt` verb that prints JSON and exits 1 on a
-failed assertion. Each was filed as an issue when this roadmap was
-written; the number is cited in the item.
+Both fit one pull request and need no hardware.
 
-1. **Offline I2C decoder and `slt i2c --expect` (bench stage 5) — #27,
-   landed via #44 on 2026-11-15.**
-   Done when `src/saleae_tools/i2c.py` decodes START, repeated START, STOP,
-   address, read/write bit, data bytes and ACK/NACK from SCL and SDA exports,
-   `slt i2c` asserts an expected transaction, and `tests/test_i2c.py` passes
-   in CI. Blocked by: nothing.
-2. **Offline clocked-serial decoder for the loader (bench stage 2) — #28,
-   landed via #38 on 2026-11-14.**
-   The loader is "custom synchronous serial", so no stock analyzer covers it.
-   Done when a `slt` verb decodes fixed-width words (16-bit, MSB-first by
-   default) from a clock and a data export while an enable signal is at its
-   active level, asserts expected words, and has synthetic tests for word
-   boundaries and a partial trailing word. Blocked by: nothing.
-3. **Limits on `slt timing` so a measurement can fail a run — #29,
-   landed via #35 on 2026-11-15.**
-   `slt timing` used to always exit 0, and `bringup.md` listed timing masks as
-   follow-on work. Done when the verb accepts minimum and maximum bounds for
-   high pulse, low pulse and period, reports each violated bound in its JSON,
-   exits 1 on a violation or on an empty distribution that a bound was set
-   for, and has tests for both. Blocked by: nothing.
-4. **Measured bit time and drift in `slt uart` (bench stage 3) — #30.**
-   Stage 3 asks for "bit-width and frame drift against the reference test";
-   the decoder samples at the nominal baud and reports neither. Done when the
-   report carries the measured bit time, its error against `--baud`, and the
-   worst per-frame sampling drift, with an optional tolerance that exits 1
-   when exceeded, and tests using a deliberately off-rate synthetic stream.
-   Blocked by: nothing.
+1. **Assertion results in `run.json`.** `bringup.md` is explicit that
+   `status: "complete"` does not mean the contents passed, and `session.py`
+   writes only `running`, `complete`, `timeout` or `failed`. Done when a run
+   can record the offline check that was applied and its outcome next to the
+   artifact hashes. Unblocked by profile-driven decode (#87). Tracked in #100.
+2. **Refresh the README status paragraph, `survey.md` build order and
+   `bringup.md` header**, all still dated 2026-09-22. `survey.md` step 3 still
+   calls protocol assertions "follow-on work", which the table above
+   contradicts. Done when all three describe the verbs on `main` and say
+   what is and is not bench-verified. Tracked in #101.
 
 ## Next
 
-5. **Pin-through check (bench stage 1) — #91, landed 2026-12-15.**
-   A verb that confirms an output export follows an input export by the
-   expected number of clock edges and that reset forces the expected output
-   level. `slt pin-through` (`pinthrough.py`) reads `clk`, `ui_in_0`,
-   `uo_out_0`, `rst_n` and the optional `ena` from `examples/icepi-pin-through.toml`
-   or `--channels`, checks reset enforcement and `--latency`-edge tracking,
-   and exits 1 on a mismatch or a capture with no checked clock edge. It was
-   unblocked by item 2, the clock-edge sampling. Synthetic-tested only.
-   Blocked by: nothing.
-6. **Profile-driven offline decode — #87, landed 2026-12-15.**
-   `slt uart`, `slt spi` and the new verbs take `--profile` plus a run directory
-   and resolve channels and analyzer settings from the TOML, instead of repeating
-   `--channels 0,1,2,3` and `--baud`. Done when each example profile in
-   `examples/` decodes a synthetic run directory in a test. Unblocked by items 1
-   and 2, so the option lands on every decoder at once.
-7. **Assertion results in `run.json`.** `bringup.md` is explicit that
-   `status: "complete"` does not mean the contents passed. Done when a run
-   can record the offline check that was applied and its outcome next to the
-   artifact hashes. Unblocked by item 6.
-8. **Refresh the README status paragraph and `survey.md` build order**, both
-   dated 2026-09-22. Done when both describe the UART, SPI and Now-item
-   verbs. Unblocked by the Now items landing, so it is written once.
+`bringup.md` ("Protocol-emulator milestones") names three pieces of follow-on
+work after the aggregate bounds on `slt timing`. The repository does not rank
+them; see the open questions.
+
+- **Per-transaction timing masks.** Stages 4 and 5 ask for high/low times and
+  setup/hold intervals, which the aggregate `slt timing` bounds do not tie to
+  a decoded transaction.
+- **Simulation alignment.** Compare a capture VCD against a simulation VCD
+  from a shared reset or marker edge, as `bringup.md` advises doing by hand.
+  Question first: is a stdlib VCD reader enough, and what tolerance model is
+  right when the capture is sampled at 10 ns and the simulation is
+  cycle-exact?
+- **Remote stimulus orchestration.** Coordinating the capture with the device
+  that drives the test. Nothing in the repository says what form this takes.
 
 ## Later
 
-- **Simulation alignment.** Compare a capture VCD against a simulation VCD
-  from a shared reset or marker edge. Question first: is a stdlib VCD reader
-  enough, and what tolerance model is right when the capture is sampled at
-  10 ns and the simulation is cycle-exact?
 - **HLA extensions in `extensions/` (build step 6).** Question first: with
   offline decoders in the package, which bench protocols still need an
   in-viewer decoder, and can one share its core with the offline module?
 - **`slt decode` through libsigrokdecode.** Question first: which bench
   protocol do neither Logic 2 nor the offline decoders here cover?
-- **First tagged release and PyPI publication.** Question first: what is the
-  minimum bench-verified surface that justifies moving off pre-alpha?
+- **First tagged release and PyPI publication.** The README's install line
+  reads "once published". Question first: what is the minimum bench-verified
+  surface that justifies moving off pre-alpha?
 
 ## Blocked and waiting
 
 - **Everything that needs the bench.** Verifying pin assignments, capturing
-  real UART, SPI, I2C and loader traffic, and the live edge-trigger run all
-  wait on the FPGA board and its wrapper gateware (`bringup.md`).
+  real pin-through, loader, UART, SPI and I2C traffic, and the live
+  edge-trigger run all wait on the FPGA board and its wrapper gateware
+  (`bringup.md`). Blocker: hardware on the bench; no issue tracks it.
+- **Loader readback.** `bringup.md` notes that raw pin captures alone do not
+  establish that program memory was written correctly; that needs an exposed
+  debug path or a test wrapper in the device under test, outside this
+  repository.
 - **Build step 5, the headless server.** It needs Saleae's preview server and
   preview client fetched onto a machine with the analyzer attached
   (`survey.md`, "Native headless server"); it cannot be done from a
   hardware-free worker.
-
-The Now items not yet landed are dispatchable today; the rest is sequenced
-or waiting.
 
 ## Not planned
 
 - A replacement capture driver. `survey.md` records that the sigrok driver for
   this analyzer is digital-only and experimental; capture stays on Logic 2's
   automation API.
+- Third-party dependencies in the core package. It is stdlib-only by design
+  (`CLAUDE.md`); anything importing `saleae.automation` stays behind the
+  `automation` extra.
+- Committed captures. `*.bin`, `*.sal`, `*.vcd` and `*.csv` are gitignored;
+  tests use synthetic exports (`CLAUDE.md`).
+
+## Open direction questions
+
+1. Has the FPGA board arrived, and has any bench stage been run? `bringup.md`
+   and the README still describe it as incoming, as of 2026-09-22. If it has,
+   which stage's real capture should be recorded first?
+2. With an offline check landed for all five stages, what should hardware-free
+   work build next: per-transaction timing masks, simulation alignment, or
+   remote stimulus orchestration? `bringup.md` lists the three without an order.
+3. Is the headless server (build step 5) still wanted, given that bench work
+   uses the GUI automation server and the preview needs a machine with the
+   analyzer attached?
+4. Are HLA extensions (build step 6) still planned now that every bench
+   protocol has an offline decoder in the package?
+5. What bench-verified surface is the bar for the first tag and PyPI release?
