@@ -2,10 +2,13 @@
 
 import array
 import errno
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -22,7 +25,9 @@ from test_uart import _chunk
 
 from saleae_tools import __version__, automation, session
 from saleae_tools import binexport as be
+from saleae_tools import manifest as recording
 from saleae_tools.cli import main
+from saleae_tools.manifest import Recorder
 from saleae_tools.profile import load_profile
 
 ROOT = Path(__file__).parents[1]
@@ -30,6 +35,7 @@ EXAMPLES = ROOT / "examples"
 UART = str(EXAMPLES / "icepi-uart.toml")
 UART_ARGS = ["--profile", UART, "--analyzer", "uart_tx"]
 IDLE = be.DigitalExport(1, [be.DigitalChunk(1, 0.0, 1e-3, array.array("d"), 1e6)])
+LOCK_FILE = ".run.json.lock"  # what concurrent --record processes lock; see manifest._exclusive
 
 
 @pytest.fixture
@@ -136,7 +142,8 @@ def test_record_keeps_a_pass_and_a_fail_beside_the_artifact_hashes(completed_run
     assert passed != failed
 
 
-@pytest.mark.parametrize(
+# One passing and one failing invocation of each stage check, on a run built from its example profile.
+STAGE_CHECKS = pytest.mark.parametrize(
     ("verb", "profile", "build", "passing", "failing", "inputs", "settings"),
     [
         (
@@ -212,6 +219,9 @@ def test_record_keeps_a_pass_and_a_fail_beside_the_artifact_hashes(completed_run
     ],
     ids=["uart", "spi", "syncserial", "i2c", "pin-through"],
 )
+
+
+@STAGE_CHECKS
 def test_each_stage_check_records_its_inputs_settings_and_verdict(
     completed_run, verb, profile, build, passing, failing, inputs, settings
 ):
@@ -320,7 +330,12 @@ def test_failed_write_leaves_the_manifest_readable(completed_run, monkeypatch, c
     assert sorted(p.name for p in run.iterdir()) == listing  # no temporary file left behind
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can write regardless of the mode")
+# Mode bits only keep a writer out on POSIX, and not root. Windows has no os.geteuid, so this
+# must not call it unguarded: it runs at import, before pytest can select any other test.
+MODES_BLOCK_WRITES = hasattr(os, "geteuid") and os.geteuid() != 0
+
+
+@pytest.mark.skipif(not MODES_BLOCK_WRITES, reason="needs POSIX modes and a user other than root")
 @pytest.mark.parametrize("read_only", ["directory", "manifest"])
 def test_record_respects_a_read_only_run(completed_run, capsys, read_only):
     run = _uart_run(completed_run)
@@ -336,7 +351,8 @@ def test_record_respects_a_read_only_run(completed_run, capsys, read_only):
     finally:
         locked.chmod(mode)
     assert (run / "run.json").read_bytes() == before
-    assert sorted(p.name for p in run.iterdir()) == sorted(
+    # A writable directory gets the lock file before the read-only manifest is refused.
+    assert sorted(p.name for p in run.iterdir() if p.name != LOCK_FILE) == sorted(
         ["run.json", "decoded.csv", *(f"digital_{n}.bin" for n in (6, 7, 8, 13))]
     )
 
@@ -439,3 +455,207 @@ def test_record_needs_no_installed_packages(completed_run):
     assert result.returncode == 0, result.stderr
     (record,) = _manifest(run)["checks"]
     assert record["verb"] == "i2c" and record["passed"] is True
+
+
+# Several processes recording into one run: every verdict that was acknowledged has to be there.
+
+# Each racer signals that it is ready, waits for `go`, then runs the check, so that the
+# processes reach run.json together instead of spreading out over interpreter start-up.
+RACER = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, "src")
+from saleae_tools.cli import main
+ready, go = Path(sys.argv[1]), Path(sys.argv[2])
+ready.touch()
+while not go.exists():
+    time.sleep(0.001)
+raise SystemExit(main(sys.argv[3:]))
+"""
+
+
+def test_concurrent_records_keep_every_acknowledged_verdict(completed_run, tmp_path):
+    run = _uart_run(completed_run)
+    path = run / "run.json"
+    # A long history makes each read-append-write slow enough for the processes to overlap.
+    history = [{"verb": "bench-script", "passed": True, "n": n} for n in range(1000)]
+    path.write_text(json.dumps({**_manifest(run), "checks": history}, indent=2) + "\n")
+    listing = sorted(p.name for p in run.iterdir())
+    racers, go = 6, tmp_path / "go"
+    check = ["uart", str(run), *UART_ARGS, "--expect", "55,00,ff", "--record"]
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", RACER, str(tmp_path / f"ready-{n}"), str(go), *check],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for n in range(racers)
+    ]
+    try:
+        deadline = time.monotonic() + 60
+        while not all((tmp_path / f"ready-{n}").exists() for n in range(racers)):
+            assert time.monotonic() < deadline, "a racer never started"
+            time.sleep(0.01)
+        go.touch()
+        outputs = [proc.communicate(timeout=60) for proc in procs]
+    finally:
+        for proc in procs:
+            proc.kill()
+
+    stderr = [err for _, err in outputs]
+    acknowledged = sum("recorded uart check (passed)" in err for err in stderr)
+    checks = _manifest(run)["checks"]
+    # Every process that said "recorded" left its entry, and none of the earlier ones was lost.
+    assert [proc.returncode for proc in procs] == [0] * racers, stderr
+    assert acknowledged == racers == len(checks) - len(history)
+    assert checks[: len(history)] == history
+    assert {c["verb"] for c in checks[len(history) :]} == {"uart"}
+    # The lock file is the only thing left behind: no temporary file from any racer.
+    assert sorted(p.name for p in run.iterdir()) == sorted([*listing, LOCK_FILE])
+
+
+def test_an_append_waits_for_the_run_lock(completed_run):
+    run = _uart_run(completed_run)
+    path = run / "run.json"
+    recorder = Recorder.open("uart", {"input": run / "digital_6.bin"})
+    recorder.read_digital("input")
+    before = path.read_bytes()
+    writer = threading.Thread(target=recorder.append, args=(True, {}))
+    with recording._exclusive(path):
+        writer.start()
+        writer.join(0.3)
+        assert writer.is_alive()  # still waiting for the lock
+        assert path.read_bytes() == before
+    writer.join(30)
+    assert not writer.is_alive()
+    assert [c["passed"] for c in _manifest(run)["checks"]] == [True]
+
+
+def test_a_record_that_cannot_get_the_run_lock_exits_2(completed_run, monkeypatch, capsys):
+    run = _uart_run(completed_run)
+    before = (run / "run.json").read_bytes()
+    check = ["uart", str(run), *UART_ARGS, "--expect", "55,00,ff", "--record"]
+    monkeypatch.setattr(recording, "LOCK_WAIT_S", 0.05)
+    with recording._exclusive(run / "run.json"):
+        # Neither a pass nor a fail was kept, so the status is 2 and nothing says "recorded".
+        assert main(check) == 2
+    printed = capsys.readouterr()
+    assert "not recorded" in printed.err and "lock" in printed.err
+    assert "recorded uart" not in printed.err
+    assert (run / "run.json").read_bytes() == before
+    assert main(check) == 0  # the lock was only held for that long
+
+
+def test_a_lock_the_filesystem_cannot_give_is_an_error_not_a_wait(
+    completed_run, monkeypatch, capsys
+):
+    fcntl = pytest.importorskip("fcntl")
+    run = _uart_run(completed_run)
+    before = (run / "run.json").read_bytes()
+
+    def no_locks(fd, operation):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    started = time.monotonic()
+    assert main(["uart", str(run), *UART_ARGS, "--expect", "55,00,ff", "--record"]) == 2
+    # Not contention, so no wait, and never an unserialized write.
+    assert time.monotonic() - started < recording.LOCK_WAIT_S
+    assert "No locks available" in capsys.readouterr().err
+    assert (run / "run.json").read_bytes() == before
+
+
+# The digest kept with a verdict is of the bytes the check decoded.
+
+
+@STAGE_CHECKS
+def test_an_export_replaced_before_it_is_read_is_refused(
+    completed_run, monkeypatch, capsys, verb, profile, build, passing, failing, inputs, settings
+):
+    toml = str(EXAMPLES / profile)
+    run = build(completed_run, toml)
+    before = (run / "run.json").read_bytes()
+    accept = Recorder.open
+
+    def accept_then_replace(*args, **kwargs):
+        recorder = accept(*args, **kwargs)
+        # After the manifest accepted these files, before the decoder reads them. These bytes
+        # still decode, so only the digest can tell them from the exports the run hashed.
+        for path in recorder.paths.values():
+            path.write_bytes(path.read_bytes() + b"\0")
+        return recorder
+
+    monkeypatch.setattr(Recorder, "open", staticmethod(accept_then_replace))
+    assert main([verb, str(run), "--profile", toml, "--record", *passing]) == 2
+    assert "no longer matches its sha256" in capsys.readouterr().err
+    assert (run / "run.json").read_bytes() == before
+
+
+@STAGE_CHECKS
+def test_the_recorded_digest_is_of_the_bytes_that_were_decoded(
+    completed_run, monkeypatch, verb, profile, build, passing, failing, inputs, settings
+):
+    toml = str(EXAMPLES / profile)
+    run = build(completed_run, toml)
+    listed = {a["file"]: a["sha256"] for a in _manifest(run)["artifacts"]}
+    decoded = {}
+    parse = recording.parse_digital
+
+    def parse_then_replace(data, path):
+        decoded[Path(path).name] = hashlib.sha256(data).hexdigest()
+        Path(path).write_bytes(b"replaced while the check was running")
+        return parse(data, path)
+
+    monkeypatch.setattr(recording, "parse_digital", parse_then_replace)
+    assert main([verb, str(run), "--profile", toml, "--record", *passing]) == 0
+    (record,) = _manifest(run)["checks"]
+    assert record["passed"] is True  # the verdict is of the decoded bytes too
+    assert {i["file"]: i["sha256"] for i in record["inputs"]} == decoded
+    assert decoded == {
+        f"digital_{channel}.bin": listed[f"digital_{channel}.bin"] for channel in inputs.values()
+    }
+
+
+def test_append_refuses_a_manifest_that_no_longer_lists_the_decoded_bytes(completed_run):
+    run = _uart_run(completed_run)
+    path = run / "run.json"
+    recorder = Recorder.open("uart", {"input": run / "digital_6.bin"})
+    recorder.read_digital("input")
+    changed = _manifest(run)
+    changed["artifacts"] = [{**a, "sha256": "0" * 64} for a in changed["artifacts"]]
+    path.write_text(json.dumps(changed, indent=2) + "\n")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="manifest changed during the check"):
+        recorder.append(True, {})
+    assert path.read_bytes() == before
+
+
+def test_append_refuses_an_input_that_was_never_decoded(completed_run):
+    run = _uart_run(completed_run)
+    before = (run / "run.json").read_bytes()
+    recorder = Recorder.open("uart", {"input": run / "digital_6.bin"})
+    with pytest.raises(ValueError, match="input export was not read"):
+        recorder.append(True, {})
+    assert (run / "run.json").read_bytes() == before
+
+
+# What a pass means when no expectation was given (docs/bringup.md, "What a recorded pass rules out").
+
+
+def test_a_uart_pass_does_not_rule_out_a_truncated_frame(completed_run, capsys):
+    bit = 1 / 115200
+    # The start bit, then the capture ends mid-frame: nothing is decoded and one frame is truncated.
+    cut = be.DigitalChunk(1, 0.0, 6.2 * bit, array.array("d", [2 * bit]), 1e9)
+    run = completed_run(UART, uart_tx=be.DigitalExport(1, [cut]))
+    check = ["uart", str(run), *UART_ARGS, "--record"]
+    assert main(check) == 0
+    printed = capsys.readouterr().out
+    assert "0 frames" in printed and "1 truncated" in printed
+    (record,) = _manifest(run)["checks"]
+    assert record["passed"] is True
+    assert record["settings"]["expect"] is None and record["settings"]["baud_tolerance"] is None
+    # Only an expectation makes the recorded verdict say anything about the frames.
+    assert main([*check, "--expect", "55"]) == 1
+    assert _manifest(run)["checks"][-1]["passed"] is False

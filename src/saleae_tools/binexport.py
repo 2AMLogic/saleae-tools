@@ -55,6 +55,7 @@ only ever handle one shape. v0 digital files carry no sample rate, so
 from __future__ import annotations
 
 import array
+import io
 import struct
 import sys
 from bisect import bisect_right
@@ -226,13 +227,27 @@ def _read_analog_body(f: BinaryIO, version: int) -> list[AnalogWaveform]:
     return waves
 
 
+def _read_digital(f: BinaryIO, path: Path) -> DigitalExport:
+    version, kind = read_header(f)
+    if kind != TYPE_DIGITAL:
+        raise ExportFormatError(f"{path} is an analog export, not digital")
+    return DigitalExport(version, _read_digital_body(f, version), path)
+
+
 def read_digital(path: str | Path) -> DigitalExport:
     path = Path(path)
     with open(path, "rb") as f:
-        version, kind = read_header(f)
-        if kind != TYPE_DIGITAL:
-            raise ExportFormatError(f"{path} is an analog export, not digital")
-        return DigitalExport(version, _read_digital_body(f, version), path)
+        return _read_digital(f, path)
+
+
+def parse_digital(data: bytes, path: str | Path) -> DigitalExport:
+    """Parse a digital export already read into memory; ``path`` only names it.
+
+    For a caller that must know exactly which bytes were decoded, such as one
+    that hashes ``data`` first: ``read_digital`` opens the file itself, so a
+    separate hash of the path can describe a different file.
+    """
+    return _read_digital(io.BytesIO(data), Path(path))
 
 
 def read_analog(path: str | Path) -> AnalogExport:

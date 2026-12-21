@@ -229,8 +229,8 @@ with exit 1. A failed assertion is recorded exactly like a passing one.
 `settings` are the effective values after the profile and the flags were
 combined; expected words are integers, as in the `--json` reports, and an
 assertion that was not given is `null`. With no expectation and no tolerance,
-`passed` says only that the verb's built-in conditions held (no framing or
-parity errors, truncation, leftover bits, unexpected NACKs or mismatches).
+`passed` says only that the verb's own built-in conditions held, and those
+differ by verb ([What a recorded pass rules out](#what-a-recorded-pass-rules-out)).
 `profile` is the `--profile` path as typed, or `null`.
 
 | Verb | `inputs` roles | `settings` |
@@ -241,6 +241,29 @@ parity errors, truncation, leftover bits, unexpected NACKs or mismatches).
 | `spi` | `sclk`, `mosi`, `miso` when read, `cs_n` | `mode`, `bits`, `lsb_first`, `cs_active_low`, `expect`, `expect_miso` |
 | `i2c` | `scl`, `sda` | `expect` with `address`, `read` and `data` |
 
+### What a recorded pass rules out
+
+`passed: true` means every condition below held for the exports, plus whatever
+was asserted with `--expect`, `--expect-miso` or `--baud-tolerance`. The
+built-in conditions are not the same for every verb. In particular, only
+`uart` lets a truncated frame through:
+
+| Verb | Fails `passed` without any expectation | Does not fail it |
+|---|---|---|
+| `uart` | a frame with a framing error or a parity error | a frame cut off by the end of the capture (counted as truncated and not decoded, so a capture holding only one prints `0 frames` and `1 truncated` and still passes); a baud rate that differs from `--baud` (only `--baud-tolerance` checks it); frames excluded from the baud measurement; a capture with no frames |
+| `spi` | a transaction cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`, `--expect-miso`); a capture with no transactions |
+| `syncserial` | an interval cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`); a capture with no intervals |
+| `i2c` | a transaction cut off by the end of the capture; an unexpected NACK (an address NACK, or a data NACK on a write) | a wrong or missing transaction (`--expect`); a capture with no transactions |
+| `pin-through` | an output that differs from the level reset forces or from the input `--latency` edges earlier; no checked clock edge at all | nothing further: the check is its own assertion |
+
+So a `uart` entry with `"expect": null` and `"baud_tolerance": null` says
+only that the frames it could decode had valid framing and parity. Give
+`--expect`, and `--baud-tolerance` where the rate matters, when the recorded
+verdict has to say more. The `settings` of each entry show which assertions
+were made.
+
+### When nothing is recorded
+
 With `--record`, exit 0 means a pass was recorded and exit 1 means a fail was
 recorded. Nothing is recorded, and the command exits 2, when:
 
@@ -248,8 +271,12 @@ recorded. Nothing is recorded, and the command exits 2, when:
   `running`, `failed` or `timeout`. This is refused before the check prints
   anything. The same check without `--record` still runs on such a directory.
 - an export the check reads is not listed under `artifacts`, cannot be read,
-  or no longer has the SHA-256 recorded there. A recorded verdict therefore
-  always describes the bytes the manifest hashes.
+  or does not have the SHA-256 recorded there. Each export is read once, and
+  that read is both hashed and decoded, so the digest in an entry is of the
+  bytes the verdict is about, even if the file is replaced while the check
+  runs. A recorded verdict therefore always describes the bytes the manifest
+  hashes, and the manifest is compared with those digests again just before
+  the entry is written.
 - the check could not be evaluated: a malformed export, an invalid flag or
   any other error the verb reports instead of a verdict.
 - the result cannot be written (a read-only `run.json` or directory, a full
@@ -257,10 +284,19 @@ recorded. Nothing is recorded, and the command exits 2, when:
   replaced in one rename, so a failed write leaves the previous manifest
   whole, and the exit status is 2 whether the check passed or failed, because
   neither verdict was kept.
+- another check recording into the same run holds its lock for more than 10
+  seconds (see below).
 
 Entries are only appended. Earlier entries and every other field stay as the
-run wrote them, and `schema_version` stays 1. Two checks recording into one
-run at the same moment are not serialized; run them one after another.
+run wrote them, and `schema_version` stays 1.
+
+Checks may record into one run at the same time. Each takes a lock on the
+empty `.run.json.lock` file it leaves beside `run.json` while it reads the
+manifest, adds its entry and renames the new file into place, so the checks
+take turns and every entry that was reported as recorded is in the list. The
+operating system drops the lock when its holder exits, so a killed check does
+not block the next one. The lock file is not an artifact; delete it only when
+no check is running.
 
 ## Triggered acquisition
 
