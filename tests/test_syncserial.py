@@ -245,3 +245,17 @@ def test_cli_bad_file_counts(tmp_path, capsys):
     assert main(["syncserial", str(d / "digital_12.bin")]) == 2
     assert "three files" in capsys.readouterr().err
     assert main(["syncserial", str(d / "nope.bin"), str(d), str(d)]) == 2
+
+
+@pytest.mark.parametrize(
+    ("channels", "error"),
+    [
+        ("12,11,11", "must not repeat"),
+        ("12,11,16", "0..15"),
+        ("12,11,x", "comma-separated numbers"),
+    ],
+)
+def test_cli_rejects_invalid_channels(tmp_path, capsys, channels, error):
+    d = _write(tmp_path, _signals([[0xA5A5]]))
+    assert main(["syncserial", str(d), "--channels", channels]) == 2
+    assert error in capsys.readouterr().err

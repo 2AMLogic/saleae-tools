@@ -155,3 +155,17 @@ def test_cli_missing_miso(tmp_path):
     d = _write(tmp_path, _signals([([0x9F], [0x00])]), with_miso=False)
     assert main(["spi", str(d), "--channels", "0,1,2,3"]) == 0
     assert main(["spi", str(d), "--channels", "0,1,2,3", "--expect-miso", "00"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("channels", "error"),
+    [
+        ("0,1,1,3", "must not repeat"),
+        ("0,1,16,3", "0..15"),
+        ("0,1,x,3", "comma-separated numbers"),
+    ],
+)
+def test_cli_rejects_invalid_channels(tmp_path, capsys, channels, error):
+    d = _write(tmp_path, _signals([([0x9F], [0x00])]), with_miso=False)
+    assert main(["spi", str(d), "--channels", channels]) == 2
+    assert error in capsys.readouterr().err
