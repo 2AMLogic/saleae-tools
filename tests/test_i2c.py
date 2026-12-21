@@ -323,3 +323,24 @@ def test_cli_wrong_number_of_files(tmp_path):
     three = [str(d / f"digital_{n}.bin") for n in (*CHANNELS, 6)]
     assert main(["i2c", *three]) == 2
     assert main(["i2c", str(d), "--channels", "4"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("channels", "error"),
+    [
+        ("4,4", "must not repeat"),
+        ("16,5", "0..15"),
+        ("x,5", "comma-separated numbers"),
+    ],
+)
+def test_cli_rejects_invalid_channels(tmp_path, capsys, channels, error):
+    d = _write(tmp_path, _Bus().exports())
+    assert main(["i2c", str(d), "--channels", channels]) == 2
+    assert error in capsys.readouterr().err
+
+
+def test_cli_channel_range(tmp_path):
+    bus = _Bus()
+    _write_txn(bus, 0x3C, [0x01])
+    d = _write(tmp_path, bus.exports())
+    assert main(["i2c", str(d), "--channels", "4-5", "--expect", "3c:w:01"]) == 0
