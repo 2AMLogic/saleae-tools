@@ -405,7 +405,7 @@ def cmd_uart(args: argparse.Namespace) -> int:
             parity=args.parity,
             stop_bits=args.stop_bits,
         )
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     frames = result.frames

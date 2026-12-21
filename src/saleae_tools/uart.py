@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from bisect import bisect_left
 from dataclasses import dataclass, field
 
@@ -46,8 +47,8 @@ def decode(
     ``0xff`` — are excluded and counted; sampling itself stays on the nominal
     grid, which is what makes the reported drift meaningful.
     """
-    if baud <= 0:
-        raise ValueError("baud must be positive")
+    if not math.isfinite(baud) or baud <= 0:
+        raise ValueError(f"baud must be a positive finite number of bits/s, not {baud}")
     if parity not in ("none", "even", "odd"):
         raise ValueError("parity must be none, even or odd")
     if bits < 1 or stop_bits < 1:

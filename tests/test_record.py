@@ -440,7 +440,7 @@ def test_record_refuses_a_setting_that_is_not_a_finite_number(completed_run, cap
     run = _uart_run(completed_run)
     before = (run / "run.json").read_bytes()
     assert main(["uart", str(run), *UART_ARGS, "--baud", baud, "--record"]) == 2
-    assert "not recorded" in capsys.readouterr().err
+    assert "baud" in capsys.readouterr().err
     assert (run / "run.json").read_bytes() == before
 
 
@@ -671,6 +671,17 @@ def test_append_refuses_an_input_that_was_never_decoded(completed_run):
     recorder = Recorder.open("uart", {"input": run / "digital_6.bin"})
     with pytest.raises(ValueError, match="input export was not read"):
         recorder.append(True, {})
+    assert (run / "run.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_append_refuses_a_setting_that_is_not_a_finite_number(completed_run, value):
+    run = _uart_run(completed_run)
+    before = (run / "run.json").read_bytes()
+    recorder = Recorder.open("uart", {"input": run / "digital_6.bin"})
+    recorder.read_digital("input")
+    with pytest.raises(ValueError):
+        recorder.append(True, {"baud": value})
     assert (run / "run.json").read_bytes() == before
 
 
