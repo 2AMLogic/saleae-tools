@@ -137,21 +137,21 @@ def check(
         sampled = [_before(ci, t) for t in times]
         reset_transitions = [bisect_left(cr.transitions, t) for t in times]
         in_reset = [(cr.initial_state ^ (count & 1)) == asserted for count in reset_transitions]
-        steps = [
-            not r and (ce is None or _before(ce, t) != deasserted)
-            for t, r in zip(times, in_reset, strict=True)
-        ]
+        # Steps in a row ending at edge j - 1; at least ``latency`` of them
+        # means every edge in the window is a step, so j - latency is in range.
+        consecutive_steps = 0
         # The output read just before edge j was produced by edge j - 1.
         for j in range(1, len(times)):
+            enabled = ce is None or _before(ce, times[j - 1]) != deasserted
+            consecutive_steps = consecutive_steps + 1 if enabled and not in_reset[j - 1] else 0
             tracking_source = j - latency
             if in_reset[j - 1]:
                 kind, expected, source = "reset", reset_level, j - 1
             elif (
-                tracking_source >= 0
+                consecutive_steps >= latency
                 # Any reset transition after a valid sample invalidates it,
                 # including a full pulse before the read.
                 and reset_transitions[tracking_source] == reset_transitions[j]
-                and all(steps[tracking_source:j])
             ):
                 kind, expected, source = "tracking", sampled[tracking_source], tracking_source
             else:
