@@ -246,6 +246,39 @@ def test_each_stage_check_records_its_inputs_settings_and_verdict(
     ]
 
 
+@pytest.mark.parametrize(("channel_count", "expected_exit"), [(4, 1), (5, 0)])
+@pytest.mark.parametrize("explicit_files", [False, True], ids=["channels", "files"])
+def test_pin_through_records_selected_channels(
+    completed_run, channel_count, expected_exit, explicit_files
+):
+    toml = str(EXAMPLES / "icepi-pin-through.toml")
+    gated = [1, 1, 1, 0, 0, 1, 1, 1, 0, 1]
+    clk, inp, out, rst, ena = pin_through_dut([0, 1] * 5, enable=gated)
+    run = completed_run(toml, clk=clk, ui_in_0=inp, uo_out_0=out, rst_n=rst, ena=ena)
+    channels = (12, 11, 15, 8, 9)[:channel_count]
+    paths = [run / f"digital_{n}.bin" for n in channels]
+    if explicit_files:
+        targets = [str(path) for path in paths]
+    else:
+        targets = [str(run), "--channels", ",".join(map(str, channels))]
+
+    manifest = run / "run.json"
+    before = manifest.read_bytes()
+    assert main(["pin-through", *targets]) == expected_exit
+    assert manifest.read_bytes() == before
+    assert not (run / LOCK_FILE).exists()
+
+    assert main(["pin-through", *targets, "--record"]) == expected_exit
+    (record,) = _manifest(run)["checks"]
+    assert record["passed"] is (expected_exit == 0)
+    assert record["settings"]["enable_active_high"] is (True if channel_count == 5 else None)
+    roles = ("clk", "input", "output", "reset", "enable")[:channel_count]
+    assert record["inputs"] == [
+        {"role": role, "file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        for role, path in zip(roles, paths, strict=True)
+    ]
+
+
 def test_plain_invocation_never_writes_to_the_run_directory(completed_run):
     run = _uart_run(completed_run)
     before = (run / "run.json").read_bytes()

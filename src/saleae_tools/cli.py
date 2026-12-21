@@ -120,33 +120,17 @@ def _emit_json(payload: object) -> None:
 
 
 def _resolve_channel_paths(
-    args: argparse.Namespace, count: int, channels_desc: str, files_desc: str
+    args: argparse.Namespace, allowed_counts: tuple[int, ...], channels_desc: str, files_desc: str
 ) -> list[Path]:
-    """Per-channel paths from --channels plus one directory, or exactly ``count`` files."""
-    if args.channels is not None:
-        names = args.channels.split(",")
-        if len(args.files) != 1 or len(names) != count:
-            raise ValueError(f"--channels needs one directory and {channels_desc}")
-        return [Path(args.files[0]) / f"digital_{n.strip()}.bin" for n in names]
-    if len(args.files) == count:
-        return [Path(f) for f in args.files]
-    raise ValueError(f"give {files_desc} or --channels DIR")
-
-
-def _pin_through_paths(args: argparse.Namespace) -> tuple[list[Path], Path | None]:
-    """(clk, input, output, reset) paths and the optional enable path, without ``--profile``."""
+    """Resolve ordered paths from a directory and --channels, or from explicit files."""
     if args.channels is not None:
         channels = parse_channels(args.channels)
-        if len(args.files) != 1 or len(channels) not in (4, 5):
-            raise ValueError("--channels needs one directory and four or five channel numbers")
-        paths = [Path(args.files[0]) / f"digital_{n}.bin" for n in channels]
-    elif len(args.files) in (4, 5):
-        paths = [Path(f) for f in args.files]
-    else:
-        raise ValueError(
-            "give four or five files (clk input output reset [enable]) or --channels DIR"
-        )
-    return paths[:4], paths[4] if len(paths) == 5 else None
+        if len(args.files) != 1 or len(channels) not in allowed_counts:
+            raise ValueError(f"--channels needs one directory and {channels_desc}")
+        return [Path(args.files[0]) / f"digital_{n}.bin" for n in channels]
+    if len(args.files) in allowed_counts:
+        return [Path(f) for f in args.files]
+    raise ValueError(f"give {files_desc} or --channels DIR")
 
 
 def _run_dir(args: argparse.Namespace) -> Path:
@@ -502,7 +486,7 @@ def cmd_spi(args: argparse.Namespace) -> int:
             options = spi_options(analyzer)
         else:
             paths = _resolve_channel_paths(
-                args, 4, "four names", "four files (sclk mosi miso cs_n)"
+                args, (4,), "four names", "four files (sclk mosi miso cs_n)"
             )
             miso_path = paths.pop(2)
         _resolve_options(args, {"mode": 0, "bits": 8, "lsb_first": False}, options)
@@ -588,7 +572,7 @@ def cmd_syncserial(args: argparse.Namespace) -> int:
             paths = [run / f"digital_{n}.bin" for n in loader_channels(_decode_profile(args))]
         else:
             paths = _resolve_channel_paths(
-                args, 3, "three channel numbers", "three files (clk data enable)"
+                args, (3,), "three channel numbers", "three files (clk data enable)"
             )
         expected = _parse_hex_words(args.expect, "--expect", bits=args.bits)
         inputs = dict(zip(("clk", "data", "enable"), paths, strict=True))
@@ -660,7 +644,7 @@ def cmd_i2c(args: argparse.Namespace) -> int:
             run, analyzer = selected
             paths = [run / f"digital_{n}.bin" for n in i2c_channels(analyzer)]
         else:
-            paths = _resolve_channel_paths(args, 2, "two channel numbers", "two files (scl sda)")
+            paths = _resolve_channel_paths(args, (2,), "two channel numbers", "two files (scl sda)")
         expected = parse_expect(args.expect) if args.expect else None
         inputs = dict(zip(("scl", "sda"), paths, strict=True))
         recorder = _recorder(args, "i2c", inputs)
@@ -727,7 +711,13 @@ def cmd_pin_through(args: argparse.Namespace) -> int:
             paths = [run / f"digital_{n}.bin" for n in (clk_c, in_c, out_c, rst_c)]
             enable_path = None if ena_c is None else run / f"digital_{ena_c}.bin"
         else:
-            paths, enable_path = _pin_through_paths(args)
+            paths = _resolve_channel_paths(
+                args,
+                (4, 5),
+                "four or five channel numbers",
+                "four or five files (clk input output reset [enable])",
+            )
+            enable_path = paths.pop() if len(paths) == 5 else None
         inputs = dict(zip(("clk", "input", "output", "reset"), paths, strict=True))
         recorder = _recorder(args, "pin-through", {**inputs, "enable": enable_path})
         clk, inp, out, rst = _load_all(recorder, inputs)
