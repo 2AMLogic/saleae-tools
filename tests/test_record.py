@@ -9,11 +9,8 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 from test_i2c import _Bus, _write_txn
@@ -23,7 +20,7 @@ from test_spi import _signals as spi_signals
 from test_syncserial import _signals as loader_signals
 from test_uart import _chunk
 
-from saleae_tools import __version__, automation, session
+from saleae_tools import __version__, session
 from saleae_tools import binexport as be
 from saleae_tools import manifest as recording
 from saleae_tools.cli import main
@@ -39,16 +36,9 @@ LOCK_FILE = ".run.json.lock"  # what concurrent --record processes lock; see man
 
 
 @pytest.fixture
-def completed_run(tmp_path, monkeypatch):
+def completed_run(tmp_path, mock_bench):
     """Run directories written by the real session code around synthetic exports."""
-    manager, capture = Mock(), Mock()
-    manager.get_app_info.return_value.app_version = "test-logic"
-    manager.get_devices.return_value = [
-        SimpleNamespace(device_id="test-device", device_type="LOGIC_PRO_16", is_simulation=False)
-    ]
-    monkeypatch.setattr(automation, "connect", Mock(return_value=nullcontext(manager)))
-    monkeypatch.setattr(automation, "capture_timed", Mock(return_value=capture))
-    monkeypatch.setattr(session, "version", lambda name: "test-client")
+    capture = mock_bench.capture
 
     def make(toml, name="run", **exports) -> Path:
         profile = load_profile(toml)

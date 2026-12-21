@@ -1,9 +1,7 @@
 import array
 import hashlib
 import json
-from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -13,18 +11,8 @@ from saleae_tools.profile import Analyzer, Profile, Trigger
 
 
 @pytest.fixture
-def bench(monkeypatch):
-    manager, capture = Mock(), Mock()
-    manager.get_app_info.return_value.app_version = "test-logic"
-    manager.get_devices.return_value = [
-        SimpleNamespace(device_id="test-device", device_type="LOGIC_PRO_16", is_simulation=False)
-    ]
-    manager.load_capture.return_value = capture
-    connect = Mock(return_value=nullcontext(manager))
-    timed = Mock(return_value=capture)
-    monkeypatch.setattr(automation, "connect", connect)
-    monkeypatch.setattr(automation, "capture_timed", timed)
-    monkeypatch.setattr(session, "version", lambda name: "test-client")
+def bench(mock_bench):
+    capture = mock_bench.capture
 
     def export_raw_data_binary(*, directory, digital_channels, analog_channels):
         assert Path(directory).is_absolute()
@@ -48,7 +36,7 @@ def bench(monkeypatch):
     capture.export_raw_data_binary.side_effect = export_raw_data_binary
     capture.save_capture.side_effect = save_capture
     capture.export_data_table.side_effect = export_data_table
-    return manager, capture, connect, timed
+    return mock_bench.manager, capture, mock_bench.connect, mock_bench.timed
 
 
 def test_capture_bundle_has_named_signals_decoding_and_provenance(tmp_path, monkeypatch, bench):
