@@ -4,6 +4,20 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ## Entries
 
+### 2026-12-21
+
+- **PR #110**: fix: exit 2 on non-finite --baud or unreadable export in slt uart
+- **PR #108**: feat: record stage check verdicts in run.json with --record
+- **PR #105**: fix: validate channel selections across offline decoders
+- **PR #98**: docs: refresh the roadmap to 2026-12-21
+- **PR #106**: docs: name the five offline stage checks in the status summaries
+- **PR #104**: fix: take UART worst drift from the worst frame, not the pooled fit
+- **Issue #107** (closed): slt uart exits 0 for --baud nan and exits 1 for an export it cannot open
+- **Issue #100** (closed): Record offline bench assertion outcomes in run.json
+- **Issue #102** (closed): Remove `_pin_through_paths`: fold it into `_resolve_channel_paths` so `--channels` has one parser
+- **Issue #101** (closed): Update bench status summaries to identify the five available offline checks
+- **Issue #99** (closed): Compute worst UART sampling drift across individual frames
+
 ### 2026-12-17
 
 - **PR #95**: Bump Repo Skills 0.26.1 -> 0.29.20

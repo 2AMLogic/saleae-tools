@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T16:30:45Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T19:59:05Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,15 +25,13 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#100**: Record offline bench assertion outcomes in run.json
+_None._
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#100**: Record offline bench assertion outcomes in run.json
-- **#101**: Update bench status summaries to identify the five available offline checks
-- **#102**: Remove `_pin_through_paths`: fold it into `_resolve_channel_paths` so `--channels` has one parser
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -45,19 +43,19 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#99**: Compute worst UART sampling drift across individual frames
+- **#109**: Replace pin-through latency window scans with a running count
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#98**: docs: refresh the roadmap to 2026-12-21
+_None._
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#111**: perf: replace pin-through window scans with a running step count — closes #109
 
 ## Proposed
 
@@ -67,7 +65,7 @@ _None._
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#112**: Share the mock capture session fixture across session and record tests *(hermit)*
 
 ## Epics
 
@@ -79,13 +77,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
+| Important | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 1 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 0 |
+| PRs awaiting review | 0 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 0 |
-| Architect / Hermit proposals | 0 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
