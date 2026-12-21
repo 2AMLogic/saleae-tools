@@ -5,8 +5,8 @@ them to VCD, drive captures without a GUI click, and assert on what was
 captured, for FPGA bring-up work. The work is driving toward each of the five
 bench stages in [`bringup.md`](bringup.md) (pin-through, loader, UART, SPI,
 I2C) being captured from the board and passed or failed by an `slt` verb with a
-machine-readable result. Every offline check those stages need is on `main`
-with synthetic tests; none has yet run on a capture of real traffic.
+machine-readable result. Each of the five stages has an offline check on
+`main` with synthetic tests. All five still await verification on real traffic.
 
 Status as of 2026-12-21, `main` @ `3a47ea5`.
 
@@ -31,8 +31,9 @@ Python 3.12 and 3.13, `.github/workflows/ci.yml`):
 - **Edge-triggered capture** with pre/post windows and a bounded wait, plus
   `scripts/capture-board.py`. Covered by a synthetic gRPC server; the live API
   timed out on 2026-09-22, so a live trigger run is still owed.
-- **An offline check for every bench stage.** Each is a stdlib-only module with
-  a `slt` verb that prints JSON and exits 1 on a failed assertion:
+- **An offline check for every bench stage.** Each check uses a stdlib-only
+  module. All five `slt` verbs print JSON with `--json` and exit 1 on a failed
+  assertion.
 
   | Bench stage | Verb | Module | Landed |
   |---|---|---|---|
@@ -44,10 +45,11 @@ Python 3.12 and 3.13, `.github/workflows/ci.yml`):
 
 - **Bounds on `slt timing`** (`timing.py`), so a pulse-width or period
   measurement can fail a run (#29 via #35, 2026-11-15).
-- **Profile-driven offline decode.** `slt uart`, `slt spi`, `slt syncserial`,
-  `slt i2c` and `slt pin-through` take `--profile` plus a run directory and
-  resolve channels and analyzer settings from the TOML (#87 via #88,
-  2026-12-15; `tests/test_profile_decode.py`).
+- **Profile-driven offline decode.** `slt uart`, `slt spi`, `slt syncserial`
+  and `slt i2c` take `--profile` plus a run directory and resolve channels and
+  analyzer settings from the TOML (#87 via #88). `slt pin-through` gained
+  profile support in #93. Both landed on 2026-12-15 and are covered by
+  `tests/test_profile_decode.py`.
 - **Build step 4, MCP.** `slt mcp-tools` lists Logic 2's MCP tools;
   `docs/mcp.md` records the 15 found.
 
