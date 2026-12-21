@@ -39,7 +39,7 @@ Python 3.12 and 3.13, `.github/workflows/ci.yml`):
   |---|---|---|---|
   | 1: pin-through | `slt pin-through` | `pinthrough.py` | #91 via #93, 2026-12-15 |
   | 2: loader | `slt syncserial --expect` | `syncserial.py` | #28 via #38, 2026-11-14 |
-  | 3: UART | `slt uart --expect`, `--baud-tolerance` | `uart.py` | #7 via #8; drift #30 via #47, 2026-11-15 |
+  | 3: UART | `slt uart --expect`, `--baud-tolerance` | `uart.py` | #7 via #8; pooled baud measurement #30 via #47, 2026-11-15; worst per-frame drift open in #99 |
   | 4: SPI | `slt spi --expect` | `spi.py` | #12 via #13, 2026-11-07 |
   | 5: I2C | `slt i2c --expect` | `i2c.py` | #27 via #44, 2026-11-15 |
 
@@ -56,18 +56,22 @@ Python 3.12 and 3.13, `.github/workflows/ci.yml`):
 Not done:
 
 - **No capture of real protocol traffic has been verified.** Every decoder
-  result so far comes from exports written by `binexport.write_digital`; the
-  README marks each offline module "synthetic-tested only".
+  result so far comes from exports written by `binexport.write_digital`. The
+  README marks the SPI, loader, I2C and pin-through modules "synthetic-tested
+  only", and `bringup.md` says the same of `slt uart`.
 - **Build step 5** (headless server): `slt capture --headless` exists as a
   flag, but `survey.md` still lists the step as pending, and nothing here
   records a run against Saleae's preview server.
 - **Build step 6**: `extensions/` holds only `.gitkeep`.
 - The package is `0.1.0` in `pyproject.toml`, with no tag and no release.
 
-The tracker is empty of feature work: the one open issue is #21, an automated
-merge-hold digest, and every item the previous roadmap listed under Now has
-landed. The two items below are what that roadmap left unstarted; neither has
-an issue yet.
+Every item the previous roadmap listed under Now has landed, with one gap. Its
+stage 3 item asked for the worst per-frame sampling drift, and `slt uart`
+derives that figure from the baud pooled over all frames, so frames running
+fast and slow can cancel (#99). The two items below are what that roadmap left
+unstarted; #100 and #101 now track them. The other open issues are #102, a
+proposal to fold `_pin_through_paths` into `_resolve_channel_paths`, and #21,
+an automated merge-hold digest.
 
 ## Now
 
@@ -77,12 +81,12 @@ Both fit one pull request and need no hardware.
    `status: "complete"` does not mean the contents passed, and `session.py`
    writes only `running`, `complete`, `timeout` or `failed`. Done when a run
    can record the offline check that was applied and its outcome next to the
-   artifact hashes. Unblocked by profile-driven decode (#87). No issue filed.
+   artifact hashes. Unblocked by profile-driven decode (#87). Tracked in #100.
 2. **Refresh the README status paragraph, `survey.md` build order and
    `bringup.md` header**, all still dated 2026-09-22. `survey.md` step 3 still
    calls protocol assertions "follow-on work", which the table above
    contradicts. Done when all three describe the verbs on `main` and say
-   what is and is not bench-verified. No issue filed.
+   what is and is not bench-verified. Tracked in #101.
 
 ## Next
 
