@@ -232,6 +232,27 @@ def test_enable_gating_skips_disabled_edges():
     assert r.passed and r.tracking_checks == 4  # readings 2, 3, 7 and 8
 
 
+def test_long_capture_with_a_large_latency():
+    # 100,000 rising edges at 10, 14, 18, ...; input, output and reset never move.
+    edges = 100_000
+    end = 4.0 * edges + 20.0
+    clk = DigitalExport(
+        1,
+        [
+            DigitalChunk(
+                0, 0.0, end, array.array("d", [10.0 + 2.0 * k for k in range(2 * edges)]), 1e6
+            )
+        ],
+    )
+
+    def flat(initial):
+        return DigitalExport(1, [DigitalChunk(initial, 0.0, end, array.array("d"), 1e6)])
+
+    r = check(clk, flat(1), flat(1), flat(1), None, latency=2048)
+    assert r.passed and r.active_edges == edges and r.reset_checks == 0
+    assert r.tracking_checks == 97_952  # one per edge from 2,048 on
+
+
 def test_input_change_on_the_edge_counts_from_the_next_edge():
     # The input moves on the clock's own timestamps; a register captures the
     # level before the edge, so the output follows one edge later again.
