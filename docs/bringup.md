@@ -1,8 +1,21 @@
 # iCEPi + Raspberry Pi bench workflow
 
-Updated 2026-09-22 for the incoming iCEPi Zero. The Saleae workflow is ready
-for bench use; FPGA pin assignments, gateware and protocol correctness still
-need validation on the board.
+Updated 2026-12-21. This guide covers capturing from the iCEPi Zero with the
+Logic Pro 16 and checking each of the five bring-up stages. Every stage has
+an offline check that exits 1 when it fails: `slt pin-through` (stage 1),
+`slt syncserial` (stage 2, the program loader), `slt uart` (stage 3),
+`slt spi` (stage 4) and `slt i2c` (stage 5). The command for each is under
+[Capture, decode, inspect](#capture-decode-inspect); what each stage
+exercises is in the table under
+[Protocol-emulator milestones](#protocol-emulator-milestones).
+
+The five checks are synthetic-tested only: their inputs so far are exports
+written by `binexport.write_digital`. The hardware evidence on file is a
+Logic Pro 16 smoke test on 2026-09-21, which exercised capture, exports and
+analyzer setup on flat probe inputs, with no protocol traffic. No iCEPi
+capture is on file, so FPGA pin assignments, gateware, real protocol traffic
+and live trigger completion still await documented verification on the
+board; see [Validation before hardware arrival](#validation-before-hardware-arrival).
 
 ## Start with UART and a repeating FPGA pattern
 
