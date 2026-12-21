@@ -181,3 +181,9 @@ def test_bad_args():
         decode(DigitalExport(1), 0)
     with pytest.raises(ValueError):
         decode(DigitalExport(1), 9600, parity="mark")
+
+
+@pytest.mark.parametrize("baud", [float("nan"), float("inf"), float("-inf")])
+def test_baud_must_be_finite(baud):
+    with pytest.raises(ValueError, match="baud must be"):
+        decode(DigitalExport(1), baud)

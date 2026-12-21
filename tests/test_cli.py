@@ -435,6 +435,31 @@ def test_uart_bad_expect_and_no_expect(tmp_path, capsys):
     assert main(["uart", f, "--baud", "115200", "--expect", "zz"]) == 2
 
 
+@pytest.mark.parametrize("baud", ["nan", "inf", "1e400", "0", "-1"])
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_uart_baud_must_be_finite_and_positive(tmp_path, capsys, baud, extra):
+    f = _uart_file(tmp_path, [0x55, 0x00, 0xFF])
+    assert main(["uart", f, f"--baud={baud}", *extra]) == 2
+    captured = capsys.readouterr()
+    assert "error:" in captured.err and "baud" in captured.err
+    assert captured.out == ""
+
+
+def test_uart_export_that_cannot_be_read_exits_2(tmp_path, capsys):
+    run = tmp_path / "run"
+    run.mkdir()
+    profile = str(Path(__file__).parents[1] / "examples/icepi-uart.toml")
+    for args in (
+        ["uart", str(tmp_path / "missing.bin"), "--baud", "115200"],
+        ["uart", str(run), "--baud", "115200"],
+        ["uart", str(run), "--profile", profile, "--analyzer", "uart_tx"],
+    ):
+        assert main(args) == 2, args
+        captured = capsys.readouterr()
+        assert captured.err.startswith("error:") and Path(args[1]).name in captured.err
+        assert captured.out == ""
+
+
 def _i2c_dir(tmp_path, bus_ops):
     from test_i2c import CHANNELS, _Bus
 

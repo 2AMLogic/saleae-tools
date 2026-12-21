@@ -290,13 +290,13 @@ recorded. Nothing is recorded, and the command exits 2, when:
   runs. A recorded verdict therefore always describes the bytes the manifest
   hashes, and the manifest is compared with those digests again just before
   the entry is written.
-- the check could not be evaluated: a malformed export, an invalid flag or
-  any other error the verb reports instead of a verdict.
+- the check could not be evaluated: a malformed export, one it cannot read,
+  an invalid flag (`--baud nan`) or any other error the verb reports instead
+  of a verdict.
 - the result cannot be written (a read-only `run.json` or directory, a full
-  disk), or a setting is not a finite number (`--baud nan`). `run.json` is
-  replaced in one rename, so a failed write leaves the previous manifest
-  whole, and the exit status is 2 whether the check passed or failed, because
-  neither verdict was kept.
+  disk). `run.json` is replaced in one rename, so a failed write leaves the
+  previous manifest whole, and the exit status is 2 whether the check passed
+  or failed, because neither verdict was kept.
 - another check recording into the same run holds its lock for more than 10
   seconds (see below).
 
