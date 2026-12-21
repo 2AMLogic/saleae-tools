@@ -50,6 +50,7 @@ this package's Ruff checks.
 | `saleae_tools.syncserial` | stdlib | Offline decoder for the program loader's custom synchronous serial interface (bring-up stage 2), which has no stock Logic 2 analyzer. A thin adapter over `saleae_tools.spi`: a required enable line gates each interval of fixed-width words, sampled on a selectable clock edge. Synthetic-tested only; no iCEPi loader capture has been verified. |
 | `saleae_tools.i2c` | stdlib | Offline I2C decoder (START / repeated START / STOP, 7-bit address, ACK/NACK per byte) over `digital_N.bin` exports; `--expect ADDR:w|r:BYTES` asserts one transaction, and a controller-NACKed final read byte is not a failure. Synthetic-tested only; no iCEPi I²C capture has been verified. |
 | `saleae_tools.pinthrough` | stdlib | Offline check for the bring-up stage 1 pin-through stub: over `clk`, `ui_in_0`, `uo_out_0`, `rst_n` and optional `ena` exports it verifies that reset forces the output level and that the output tracks the input by `--latency` clock edges, and exits 1 on a mismatch or a capture with no checked clock edge. Synthetic-tested only; no iCEPi pin-through capture has been verified. |
+| `saleae_tools.manifest` | stdlib | Appends a stage check's inputs, effective settings and pass/fail to the `checks` list of a completed run's `run.json` (`--record`), hashing the bytes each check decodes and comparing them with the manifest's SHA-256, then replacing the file in one rename under a lock that keeps concurrent checks' entries. |
 | `saleae_tools.mcp` | stdlib | Enumerates the tools on Logic 2's built-in MCP server, since Saleae does not publish the list. |
 | `slt` CLI | | `info`, `dump`, `vcd`, `timing`, `uart`, `spi`, `syncserial`, `i2c`, `pin-through`, `devices`, `capture`, `export`, `mcp-tools`. |
 | [`docs/survey.md`](docs/survey.md) | | The open source landscape as of 2026-09-21, with the reasoning behind the choices above. |
@@ -116,6 +117,9 @@ slt syncserial captures/loader-001 --profile examples/icepi-loader.toml --expect
 slt i2c captures/i2c-001 --profile examples/icepi-i2c.toml --expect 3c:w:01,02,03
 slt pin-through captures/pin-001 --profile examples/icepi-pin-through.toml --latency 1
 
+# Keep a check's verdict, pass or fail, in the run's run.json (opt-in; a check never writes without --record)
+slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx --expect 55,00,ff --record
+
 # Trigger on board-1's event marker, saving all 16 channels and decoded buses
 uv run python scripts/capture-board.py --note 'test=bringup; RTL=<commit>'
 
@@ -137,6 +141,20 @@ Capture/export directories must be new or empty. `--note` records firmware
 revision, test case and wiring in `run.json`; `--json` prints that manifest.
 `--headless` requires the preview client described in the survey; the regular
 PyPI client uses the running GUI automation server.
+
+`status: "complete"` in `run.json` only says the exports were written. Add
+`--record` to `slt pin-through`, `syncserial`, `uart`, `spi` or `i2c` to append
+that check's verb, input files, effective settings (expected words, tolerance)
+and `passed` to the manifest's `checks` list, next to the artifact hashes.
+`passed` is the same verdict as the exit status, so an exit-1 mismatch is kept
+as `"passed": false`. Nothing is recorded, and the command exits 2, when the
+run is not `complete`, an export no longer matches its recorded SHA-256, the
+check could not be evaluated, or the manifest cannot be rewritten. A pass
+without `--expect` only means the verb's built-in conditions held, and they
+differ by verb: `uart` still passes a truncated frame. See
+[Recording check results](docs/bringup.md#recording-check-results) and
+[What a recorded pass rules out](docs/bringup.md#what-a-recorded-pass-rules-out).
+Without `--record` a check never writes to the run directory.
 
 With `--profile`, a decoder's positional argument is the run directory. It reads
 each `digital_<n>.bin` through the profile's `[signals]` map and takes its

@@ -169,6 +169,10 @@ uv run slt spi captures/spi-001 --profile examples/icepi-spi.toml --expect 9f,00
 uv run slt i2c captures/i2c-001 --profile examples/icepi-i2c.toml --expect 3c:w:01,02,03
 uv run slt pin-through captures/pin-001 --profile examples/icepi-pin-through.toml --latency 1
 
+# Add --record to keep a check's verdict, pass or fail, in the run's own run.json.
+# Without it a check only reads the run directory.
+uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx --expect 55,00,ff --record
+
 # Re-decode an existing .sal with edited analyzer settings; no device needed.
 uv run slt export captures/uart-001/capture.sal \
   --profile examples/icepi-uart.toml -o captures/uart-001-redecode --vcd --json
@@ -194,6 +198,118 @@ Each output directory must be new or empty. A run writes:
 - `capture.sal`: original capture plus configured analyzers, with `--save`.
 - `run.json`: status, resolved profile, requested acquisition settings, versions,
   selected device, user note, and SHA-256 hashes of the completed artifacts.
+  Stage checks run later with `--record` add a `checks` list (next section).
+
+## Recording check results
+
+`status: "complete"` says the exports were written, not that they passed
+anything. `--record` on a stage check (`slt pin-through`, `slt syncserial`,
+`slt uart`, `slt spi`, `slt i2c`) appends that check's verdict to the `run.json`
+beside the exports it read, so a copied run directory says which assertions it
+passed and failed without rerunning them. It works with `--profile`,
+`--channels` or plain channel files, as long as every file read sits in one
+run directory. Without `--record` a check never writes there.
+
+```bash
+uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx \
+  --expect 55,00,ff --record        # exit 0, appends "passed": true
+uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx \
+  --expect 55,00,fe --record        # exit 1, appends "passed": false
+```
+
+Each entry of `checks` holds the settings the check applied and its outcome:
+
+```json
+{
+  "verb": "uart",
+  "passed": true,
+  "recorded_at": "2026-12-21T17:04:05.123456+00:00",
+  "saleae_tools_version": "0.1.0",
+  "profile": "examples/icepi-uart.toml",
+  "inputs": [{"role": "input", "file": "digital_6.bin", "sha256": "9f2c..."}],
+  "settings": {
+    "baud": 115200.0,
+    "parity": "none",
+    "stop_bits": 1,
+    "baud_tolerance": null,
+    "expect": [85, 0, 255]
+  }
+}
+```
+
+`passed` is the value that sets the exit status: `true` with exit 0, `false`
+with exit 1. A failed assertion is recorded exactly like a passing one.
+`settings` are the effective values after the profile and the flags were
+combined; expected words are integers, as in the `--json` reports, and an
+assertion that was not given is `null`. With no expectation and no tolerance,
+`passed` says only that the verb's own built-in conditions held, and those
+differ by verb ([What a recorded pass rules out](#what-a-recorded-pass-rules-out)).
+`profile` is the `--profile` path as typed, or `null`.
+
+| Verb | `inputs` roles | `settings` |
+|---|---|---|
+| `pin-through` | `clk`, `input`, `output`, `reset`, and `enable` when read | `edge`, `latency`, `reset_active_high`, `reset_level`, `enable_active_high` (`null` without an enable) |
+| `syncserial` | `clk`, `data`, `enable` | `bits`, `lsb_first`, `edge`, `enable_active_high`, `expect` |
+| `uart` | `input` | `baud`, `parity`, `stop_bits`, `baud_tolerance`, `expect` |
+| `spi` | `sclk`, `mosi`, `miso` when read, `cs_n` | `mode`, `bits`, `lsb_first`, `cs_active_low`, `expect`, `expect_miso` |
+| `i2c` | `scl`, `sda` | `expect` with `address`, `read` and `data` |
+
+### What a recorded pass rules out
+
+`passed: true` means every condition below held for the exports, plus whatever
+was asserted with `--expect`, `--expect-miso` or `--baud-tolerance`. The
+built-in conditions are not the same for every verb. In particular, only
+`uart` lets a truncated frame through:
+
+| Verb | Fails `passed` without any expectation | Does not fail it |
+|---|---|---|
+| `uart` | a frame with a framing error or a parity error | a frame cut off by the end of the capture (counted as truncated and not decoded, so a capture holding only one prints `0 frames` and `1 truncated` and still passes); a baud rate that differs from `--baud` (only `--baud-tolerance` checks it); frames excluded from the baud measurement; a capture with no frames |
+| `spi` | a transaction cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`, `--expect-miso`); a capture with no transactions |
+| `syncserial` | an interval cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`); a capture with no intervals |
+| `i2c` | a transaction cut off by the end of the capture; an unexpected NACK (an address NACK, or a data NACK on a write) | a wrong or missing transaction (`--expect`); a capture with no transactions |
+| `pin-through` | an output that differs from the level reset forces or from the input `--latency` edges earlier; no checked clock edge at all | nothing further: the check is its own assertion |
+
+So a `uart` entry with `"expect": null` and `"baud_tolerance": null` says
+only that the frames it could decode had valid framing and parity. Give
+`--expect`, and `--baud-tolerance` where the rate matters, when the recorded
+verdict has to say more. The `settings` of each entry show which assertions
+were made.
+
+### When nothing is recorded
+
+With `--record`, exit 0 means a pass was recorded and exit 1 means a fail was
+recorded. Nothing is recorded, and the command exits 2, when:
+
+- the directory has no readable version-1 `run.json`, or its status is
+  `running`, `failed` or `timeout`. This is refused before the check prints
+  anything. The same check without `--record` still runs on such a directory.
+- an export the check reads is not listed under `artifacts`, cannot be read,
+  or does not have the SHA-256 recorded there. Each export is read once, and
+  that read is both hashed and decoded, so the digest in an entry is of the
+  bytes the verdict is about, even if the file is replaced while the check
+  runs. A recorded verdict therefore always describes the bytes the manifest
+  hashes, and the manifest is compared with those digests again just before
+  the entry is written.
+- the check could not be evaluated: a malformed export, an invalid flag or
+  any other error the verb reports instead of a verdict.
+- the result cannot be written (a read-only `run.json` or directory, a full
+  disk), or a setting is not a finite number (`--baud nan`). `run.json` is
+  replaced in one rename, so a failed write leaves the previous manifest
+  whole, and the exit status is 2 whether the check passed or failed, because
+  neither verdict was kept.
+- another check recording into the same run holds its lock for more than 10
+  seconds (see below).
+
+Entries are only appended. Earlier entries and every other field stay as the
+run wrote them, and `schema_version` stays 1.
+
+Checks may record into one run at the same time. Each takes a lock on the
+empty `.run.json.lock` file it leaves beside `run.json` while it reads the
+manifest, adds its entry and renames the new file into place, so the checks
+take turns and every entry that was reported as recorded is in the list. The
+operating system drops the lock when its holder exits, so a killed check does
+not block the next one. The lock file is not an artifact; delete it only when
+no check is running.
 
 ## Triggered acquisition
 
@@ -250,7 +366,8 @@ If cleanup fails, the error and manifest say to check Logic 2. Setup/cleanup
 RPCs also have deadlines. Ctrl-C cancels the wait and attempts cleanup.
 `capture_started_at` records the host start acknowledgement, not the sampled
 trigger timestamp. `status: "complete"` means acquisition/export completed,
-not that protocol contents passed an assertion.
+not that protocol contents passed an assertion; that verdict is a `checks`
+entry added by a stage check run with `--record`.
 
 Prehistory is requested using Saleae's total-window trimming; it is not a
 guarantee of that many seconds before an early trigger. The capture buffer is
@@ -264,7 +381,8 @@ Check `status == "complete"`. A failed/interrupted run can leave partial
 artifacts and a `failed` manifest; a trigger timeout produces `timeout`.
 A process killed abruptly can leave
 `running`. Neither is evidence of a successful capture. A complete run means
-the files were produced, **not** that their decoded contents pass a test.
+the files were produced, **not** that their decoded contents pass a test:
+look for a `checks` entry with `"passed": true` ("Recording check results").
 Record the RTL/bitstream/firmware identity explicitly with `--note`; the tool
 does not infer what is programmed into the FPGA. Captures under `captures/`
 are gitignored.

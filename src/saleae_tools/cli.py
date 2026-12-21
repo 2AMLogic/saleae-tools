@@ -7,9 +7,10 @@ import json
 import math
 import sys
 import tomllib
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from saleae_tools import __version__
 from saleae_tools.binexport import (
@@ -37,6 +38,14 @@ from saleae_tools.profile import (
     uart_options,
 )
 from saleae_tools.vcd import write_vcd
+
+if TYPE_CHECKING:
+    from saleae_tools.manifest import Recorder
+
+RECORD_HELP = (
+    "append this check's inputs, settings and pass/fail to the run.json beside the exports; "
+    "the run must be complete and the exports unchanged since it hashed them"
+)
 
 
 def _print_match(label: str, m: Match, noun: str) -> None:
@@ -173,6 +182,50 @@ def _parse_hex_words(text: str | None, flag: str, bits: int = 8) -> list[int] | 
     if not vals or not all(0 <= v < (1 << bits) for v in vals):
         raise ValueError(f"{flag} words must be hex values that fit in --bits")
     return vals
+
+
+def _recorder(
+    args: argparse.Namespace, verb: str, inputs: Mapping[str, Path | None]
+) -> Recorder | None:
+    """The pending ``--record`` entry for a check about to run; None when read-only.
+
+    ``inputs`` maps each role to the export read for it, None for a role the
+    check runs without. Raises ValueError unless they are artifacts of one
+    completed run, so a run that cannot take the result is refused before the
+    check is evaluated. Read the exports with ``_load``, not ``read_digital``.
+    """
+    if not args.record:
+        return None
+    from saleae_tools.manifest import Recorder
+
+    read = {role: path for role, path in inputs.items() if path is not None}
+    return Recorder.open(verb, read, args.profile)
+
+
+def _load(recorder: Recorder | None, role: str, path: str | Path) -> DigitalExport:
+    """Read one digital export; under ``--record``, the read whose bytes are hashed."""
+    return read_digital(path) if recorder is None else recorder.read_digital(role)
+
+
+def _load_all(recorder: Recorder | None, inputs: Mapping[str, Path]) -> list[DigitalExport]:
+    return [_load(recorder, role, path) for role, path in inputs.items()]
+
+
+def _conclude(recorder: Recorder | None, passed: bool, settings: dict[str, object]) -> int:
+    """Exit status of an evaluated check, appended to run.json first under ``--record``.
+
+    The recorded verdict and the exit status are the same ``passed``. A result
+    that could not be written exits 2: neither a pass nor a fail was kept.
+    """
+    if recorder is not None:
+        try:
+            recorder.append(passed, settings)
+        except (ValueError, OSError) as e:
+            print(f"error: check result not recorded: {e}", file=sys.stderr)
+            return 2
+        verdict = "passed" if passed else "failed"
+        print(f"recorded {recorder.verb} check ({verdict}) in {recorder.path}", file=sys.stderr)
+    return 0 if passed else 1
 
 
 def cmd_vcd(args: argparse.Namespace) -> int:
@@ -345,7 +398,13 @@ def cmd_uart(args: argparse.Namespace) -> int:
             math.isfinite(args.baud_tolerance) and args.baud_tolerance > 0
         ):
             raise ValueError("--baud-tolerance must be a positive finite relative error")
-        result = decode(read_digital(path), args.baud, parity=args.parity, stop_bits=args.stop_bits)
+        recorder = _recorder(args, "uart", {"input": Path(path)})
+        result = decode(
+            _load(recorder, "input", path),
+            args.baud,
+            parity=args.parity,
+            stop_bits=args.stop_bits,
+        )
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -401,7 +460,17 @@ def cmd_uart(args: argparse.Namespace) -> int:
         )
         if match is not None:
             _print_match("expect", match, "byte")
-    return 0 if ok else 1
+    return _conclude(
+        recorder,
+        ok,
+        {
+            "baud": args.baud,
+            "parity": args.parity,
+            "stop_bits": args.stop_bits,
+            "baud_tolerance": args.baud_tolerance,
+            "expect": expected,
+        },
+    )
 
 
 def cmd_spi(args: argparse.Namespace) -> int:
@@ -423,14 +492,22 @@ def cmd_spi(args: argparse.Namespace) -> int:
         _resolve_options(args, {"mode": 0, "bits": 8, "lsb_first": False}, options)
         expected = _parse_hex_words(args.expect, "--expect", bits=args.bits)
         expected_miso = _parse_hex_words(args.expect_miso, "--expect-miso", bits=args.bits)
-        sclk, mosi, cs_n = (read_digital(p) for p in paths)
         # A directory (--channels, --profile) may omit the MISO file: that means
         # no MISO. Four explicit files must all exist.
-        miso = None
-        if miso_path is not None and (
+        if miso_path is not None and not (
             miso_path.exists() or (args.channels is None and args.profile is None)
         ):
-            miso = read_digital(miso_path)
+            miso_path = None
+        sclk_path, mosi_path, cs_n_path = paths
+        recorder = _recorder(
+            args,
+            "spi",
+            {"sclk": sclk_path, "mosi": mosi_path, "miso": miso_path, "cs_n": cs_n_path},
+        )
+        sclk = _load(recorder, "sclk", sclk_path)
+        mosi = _load(recorder, "mosi", mosi_path)
+        cs_n = _load(recorder, "cs_n", cs_n_path)
+        miso = None if miso_path is None else _load(recorder, "miso", miso_path)
         if expected_miso is not None and miso is None:
             raise ValueError("--expect-miso needs a MISO capture")
         result = decode(
@@ -472,7 +549,18 @@ def cmd_spi(args: argparse.Namespace) -> int:
         print(f"{len(txns)} transactions, {leftover} leftover bits, {result.truncated} truncated")
         for key, m in matches:
             _print_match(key, m, "word")
-    return 0 if ok else 1
+    return _conclude(
+        recorder,
+        ok,
+        {
+            "mode": args.mode,
+            "bits": args.bits,
+            "lsb_first": args.lsb_first,
+            "cs_active_low": options.cs_active_low,
+            "expect": expected,
+            "expect_miso": expected_miso,
+        },
+    )
 
 
 def cmd_syncserial(args: argparse.Namespace) -> int:
@@ -487,7 +575,9 @@ def cmd_syncserial(args: argparse.Namespace) -> int:
                 args, (3,), "three channel numbers", "three files (clk data enable)"
             )
         expected = _parse_hex_words(args.expect, "--expect", bits=args.bits)
-        clk, data, enable = (read_digital(path) for path in paths)
+        inputs = dict(zip(("clk", "data", "enable"), paths, strict=True))
+        recorder = _recorder(args, "syncserial", inputs)
+        clk, data, enable = _load_all(recorder, inputs)
         result = decode(
             clk,
             data,
@@ -533,7 +623,17 @@ def cmd_syncserial(args: argparse.Namespace) -> int:
         print(f"{len(intervals)} intervals, {leftover} leftover bits, {result.truncated} truncated")
         if match is not None:
             _print_match("expect", match, "word")
-    return 0 if ok else 1
+    return _conclude(
+        recorder,
+        ok,
+        {
+            "bits": args.bits,
+            "lsb_first": args.lsb_first,
+            "edge": args.edge,
+            "enable_active_high": not args.enable_active_low,
+            "expect": expected,
+        },
+    )
 
 
 def cmd_i2c(args: argparse.Namespace) -> int:
@@ -546,7 +646,9 @@ def cmd_i2c(args: argparse.Namespace) -> int:
         else:
             paths = _resolve_channel_paths(args, (2,), "two channel numbers", "two files (scl sda)")
         expected = parse_expect(args.expect) if args.expect else None
-        scl, sda = (read_digital(path) for path in paths)
+        inputs = dict(zip(("scl", "sda"), paths, strict=True))
+        recorder = _recorder(args, "i2c", inputs)
+        scl, sda = _load_all(recorder, inputs)
         result = decode(scl, sda)
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -591,7 +693,10 @@ def cmd_i2c(args: argparse.Namespace) -> int:
                 print(
                     f"expect: no match; closest transaction {m['candidate_index']} differs in {m['mismatch_field']}"
                 )
-    return 0 if ok else 1
+    asserted = (
+        None if expected is None else dict(zip(("address", "read", "data"), expected, strict=True))
+    )
+    return _conclude(recorder, ok, {"expect": asserted})
 
 
 def cmd_pin_through(args: argparse.Namespace) -> int:
@@ -613,8 +718,10 @@ def cmd_pin_through(args: argparse.Namespace) -> int:
                 "four or five files (clk input output reset [enable])",
             )
             enable_path = paths.pop() if len(paths) == 5 else None
-        clk, inp, out, rst = (read_digital(p) for p in paths)
-        enable = read_digital(enable_path) if enable_path is not None else None
+        inputs = dict(zip(("clk", "input", "output", "reset"), paths, strict=True))
+        recorder = _recorder(args, "pin-through", {**inputs, "enable": enable_path})
+        clk, inp, out, rst = _load_all(recorder, inputs)
+        enable = _load(recorder, "enable", enable_path) if enable_path is not None else None
         result = check(
             clk,
             inp,
@@ -663,7 +770,8 @@ def cmd_pin_through(args: argparse.Namespace) -> int:
                 )
         elif not result.passed:
             print("no checked edges: idle or unclocked capture, or never out of reset and enabled")
-    return 0 if result.passed else 1
+    settings = ("edge", "latency", "reset_active_high", "reset_level", "enable_active_high")
+    return _conclude(recorder, result.passed, {key: report[key] for key in settings})
 
 
 def cmd_mcp_tools(args: argparse.Namespace) -> int:
@@ -802,6 +910,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--analyzer", help="label of the profile analyzer to decode with, when it has several"
     )
     s.add_argument("--json", action="store_true")
+    s.add_argument("--record", action="store_true", help=RECORD_HELP)
     s.set_defaults(fn=cmd_uart)
 
     s = sub.add_parser("spi", help="decode SPI words from digital exports (offline)")
@@ -834,6 +943,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--expect-miso", help="comma-separated hex MISO words expected to repeat")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--record", action="store_true", help=RECORD_HELP)
     s.set_defaults(fn=cmd_spi)
 
     s = sub.add_parser(
@@ -870,6 +980,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--expect", help="comma-separated hex words expected to repeat, e.g. a5a5,1234")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--record", action="store_true", help=RECORD_HELP)
     s.set_defaults(fn=cmd_syncserial)
 
     s = sub.add_parser("i2c", help="decode I2C transactions from digital exports (offline)")
@@ -893,6 +1004,7 @@ def build_parser() -> argparse.ArgumentParser:
         "BYTES a comma-separated hex list, empty BYTES asserts address and direction only",
     )
     s.add_argument("--json", action="store_true")
+    s.add_argument("--record", action="store_true", help=RECORD_HELP)
     s.set_defaults(fn=cmd_i2c)
 
     s = sub.add_parser("pin-through", help="check the stage-1 pin-through exports (offline)")
@@ -942,6 +1054,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the enable line is asserted low (default: high, for ena)",
     )
     s.add_argument("--json", action="store_true")
+    s.add_argument("--record", action="store_true", help=RECORD_HELP)
     s.set_defaults(fn=cmd_pin_through)
 
     s = sub.add_parser("mcp-tools", help="list tools exposed by the Logic 2 MCP server")
