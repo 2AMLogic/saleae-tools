@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T19:59:05Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T10:07:08Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -43,7 +43,7 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#109**: Replace pin-through latency window scans with a running count
+_None._
 
 ## PRs Awaiting Review
 
@@ -55,7 +55,7 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#111**: perf: replace pin-through window scans with a running step count — closes #109
+_None._
 
 ## Proposed
 
@@ -65,7 +65,7 @@ _None._
 
 ## Proposed (Architect / Hermit)
 
-- **#112**: Share the mock capture session fixture across session and record tests *(hermit)*
+_None._
 
 ## Epics
 
@@ -79,11 +79,11 @@ _None._
 | Very important | 0 |
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 1 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 1 |
+| Approved PRs awaiting merge | 0 |
 | Curated | 0 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
