@@ -6,6 +6,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ### 2026-12-21
 
+- **PR #114**: test: share mock bench fixture across session and record suites
+- **PR #111**: perf: replace pin-through window scans with a running step count
+- **Issue #112** (closed): Share the mock capture session fixture across session and record tests
+- **Issue #109** (closed): Replace pin-through latency window scans with a running count
 - **PR #110**: fix: exit 2 on non-finite --baud or unreadable export in slt uart
 - **PR #108**: feat: record stage check verdicts in run.json with --record
 - **PR #105**: fix: validate channel selections across offline decoders
