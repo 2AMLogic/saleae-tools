@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.144",
-  "loom_commit": "c360ba3ab1dd45e61e470838eaa199f7d4c84ce7",
+  "loom_version": "0.20.164",
+  "loom_commit": "bab1bf0451e0021cffe71a4c0ba13731e1e86303",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -831,8 +831,19 @@
     ".loom/scripts/tests/test-champion-capped-hold-routing.sh",
     ".loom/scripts/tests/test-ci-suite-manifest-installed-layout.sh",
     ".loom/scripts/tests/test-spawn-codex-session-mount-stale.sh",
-    ".loom/scripts/tests/test-write-scope.sh"
+    ".loom/scripts/tests/test-write-scope.sh",
+    ".agents/skills/loom-champion/references/champion-pr-merge-part13.md",
+    ".loom/docs/content-creation-budget.md",
+    ".loom/scripts/lib/guard-probes.sh",
+    ".loom/scripts/tests/test-champion-capped-hold-setup.sh",
+    ".loom/scripts/tests/test-champion-epic-umbrella-hash-normalization.sh",
+    ".loom/scripts/tests/test-install-verify-tree-links.sh",
+    ".loom/scripts/tests/test-verify-install-check-links-fds.sh",
+    ".loom/docs/otlp-transport.md",
+    ".loom/scripts/tests/test-gitignore-guard.sh",
+    ".loom/scripts/tests/test-install-full-reinstall-no-target-mutation.sh",
+    ".loom/scripts/tests/test-merge-pr-defaults-version-bump-collision.sh"
   ],
-  "requires_daemon": "0.20.141",
-  "last_resync": "2026-12-16"
+  "requires_daemon": "0.20.152",
+  "last_resync": "2026-12-22"
 }
