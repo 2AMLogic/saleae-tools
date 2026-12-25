@@ -71,5 +71,6 @@ addopts = "--cov=saleae_tools --cov-report=term-missing"
 [tool.mypy]
 python_version = "3.12"
 strict = true
+warn_unreachable = true
 files = ["src"]
 ignore_missing_imports = true

@@ -46,7 +46,7 @@ this package's Ruff checks.
 | `saleae_tools.profile` / `session` | stdlib / automation extra for live runs | TOML signal maps and analyzer settings, resolved for capture and for the offline decoders' `--profile`; capture/export bundles with run metadata and artifact hashes. |
 | `saleae_tools.timing` | stdlib | Complete pulse widths and like-edge periods, excluding chunk gaps and partial boundary pulses. Optional min/max bounds turn a measurement into a pass/fail check. |
 | `saleae_tools.uart` | stdlib | Offline UART frame decoder (parity, stop bits, framing errors) and repeating-pattern check; measures bit time, baud error and worst per-frame drift (in bits, where 0.5 is the mis-decode threshold) from intra-frame edges, excluding frames with too short an edge baseline; chunk-cut frames are counted as truncated. |
-| `saleae_tools.spi` | stdlib | Offline SPI decoder (modes 0-3, word size, bit order) over `digital_N.bin` exports; reports MOSI/MISO words per CS transaction and counts truncated transactions and leftover bits. Synthetic-tested only; no iCEPi SPI capture has been verified. |
+| `saleae_tools.spi` | stdlib | Offline SPI decoder (modes 0-3, word size, bit order) over `digital_N.bin` exports; reports MOSI/MISO words per CS transaction and counts truncated transactions and leftover bits. Each transaction also carries its shortest SCLK high and low time, CS lead and lag, and MOSI/MISO setup and hold; `--min-<interval>` limits in seconds make them a per-transaction check. Synthetic-tested only; no iCEPi SPI capture has been verified. |
 | `saleae_tools.syncserial` | stdlib | Offline decoder for the program loader's custom synchronous serial interface (bring-up stage 2), which has no stock Logic 2 analyzer. A thin adapter over `saleae_tools.spi`: a required enable line gates each interval of fixed-width words, sampled on a selectable clock edge. Synthetic-tested only; no iCEPi loader capture has been verified. |
 | `saleae_tools.i2c` | stdlib | Offline I2C decoder (START / repeated START / STOP, 7-bit address, ACK/NACK per byte) over `digital_N.bin` exports; `--expect ADDR:w|r:BYTES` asserts one transaction, and a controller-NACKed final read byte is not a failure. Synthetic-tested only; no iCEPi I²C capture has been verified. |
 | `saleae_tools.pinthrough` | stdlib | Offline check for the bring-up stage 1 pin-through stub: over `clk`, `ui_in_0`, `uo_out_0`, `rst_n` and optional `ena` exports it verifies that reset forces the output level and that the output tracks the input by `--latency` clock edges, and exits 1 on a mismatch or a capture with no checked clock edge. Synthetic-tested only; no iCEPi pin-through capture has been verified. |
@@ -100,6 +100,10 @@ slt uart captures/uart-001/digital_6.bin --baud 115200 --max-frame-drift 0.2
 # Decode SPI words (D0..D3 = sclk,mosi,miso,cs_n) and assert MOSI (exit 1 on mismatch, truncation or leftover bits)
 slt spi captures/spi-001 --channels 0,1,2,3 --mode 0 --expect 9f,00,00
 
+# The same, bounding the timing inside every transaction (exit 1 on a limit any transaction misses)
+slt spi captures/spi-001 --channels 0,1,2,3 --mode 0 --expect 9f,00,00 \
+  --min-sclk-high 1e-6 --min-sclk-low 1e-6 --min-cs-lead 2e-6 --min-mosi-setup 50e-9
+
 # Decode the program loader's clocked serial (clk,data,mode from examples/icepi-loader.toml); not SPI, so no stock analyzer exists
 slt syncserial captures/loader-001 --channels 12,11,10 --expect a5a5,1234
 
@@ -147,8 +151,9 @@ PyPI client uses the running GUI automation server.
 
 `status: "complete"` in `run.json` only says the exports were written. Add
 `--record` to `slt pin-through`, `syncserial`, `uart`, `spi` or `i2c` to append
-that check's verb, input files, effective settings (expected words, tolerance)
-and `passed` to the manifest's `checks` list, next to the artifact hashes.
+that check's verb, input files, effective settings (expected words, tolerance,
+SPI timing limits) and `passed` to the manifest's `checks` list, next to the
+artifact hashes.
 `passed` is the same verdict as the exit status, so an exit-1 mismatch is kept
 as `"passed": false`. Nothing is recorded, and the command exits 2, when the
 run is not `complete`, an export no longer matches its recorded SHA-256, the
@@ -177,6 +182,27 @@ resumes after enough fresh enabled edges to refill the pipeline after reset,
 including when reset pulses between edges. Every selected channel needs an
 export. For an ungated check, supply four channel numbers or files, or use a
 profile without `ena`.
+
+`slt spi` measures the timing inside every decoded transaction, where
+`slt timing` only bounds one channel over the whole export: the shortest SCLK
+high and low time (a pulse whose two edges are inside the transaction), the CS
+lead (assertion to the first SCLK edge) and lag (last SCLK edge to
+deassertion), and the MOSI and MISO setup (last data change to a sampling
+edge) and hold (the edge to the next change). `--json` reports each with the
+time it occurs at, as `timing` on the transaction. Eight `--min-<interval>`
+limits in seconds (`--min-sclk-high`, `--min-sclk-low`, `--min-cs-lead`,
+`--min-cs-lag`, `--min-mosi-setup`, `--min-mosi-hold`, `--min-miso-setup`,
+`--min-miso-hold`) make them a check: every transaction must meet each limit
+given, or the command exits 1 with a `violations` list naming the
+transaction, the time, the limit and the observed value, while the decoded
+words are still checked against `--expect`. Setup or hold with no data change
+inside the transaction is reported as a lower bound reaching to the CS edge.
+An interval a transaction never shows fails its limit, as does any limit
+with no transaction decoded, rather than passing silently. A MISO limit
+without a MISO capture, or a limit that is negative or not finite, exits 2.
+With no limit given the text output and exit status are unchanged. Edges are
+recorded to one sample period of the capture, so that is the resolution of
+every interval.
 
 ## Enabling the servers in Logic 2
 

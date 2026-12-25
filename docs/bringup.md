@@ -160,6 +160,10 @@ uv run slt uart captures/uart-001/digital_6.bin --baud 115200 --max-frame-drift 
 # Stage 4: decode SPI words from the exports and assert MOSI (and optionally --expect-miso); exit 1 on mismatch, truncation or leftover bits:
 uv run slt spi captures/spi-001 --channels 0,1,2,3 --mode 0 --expect 9f,00,00
 
+# Stage 4, continued: bound the timing inside every transaction (exit 1 on a limit any transaction misses):
+uv run slt spi captures/spi-001 --channels 0,1,2,3 --mode 0 --expect 9f,00,00 \
+  --min-sclk-high 1e-6 --min-sclk-low 1e-6 --min-cs-lead 2e-6 --min-cs-lag 2e-6 --min-mosi-setup 50e-9
+
 # Stage 5: decode I2C transactions and assert one (exit 1 on mismatch, unexpected NACK or truncation):
 uv run slt i2c captures/i2c-001 --channels 4,5 --expect 3c:w:01,02,03
 
@@ -244,8 +248,9 @@ Each entry of `checks` holds the settings the check applied and its outcome:
 with exit 1. A failed assertion is recorded exactly like a passing one.
 `settings` are the effective values after the profile and the flags were
 combined; expected words are integers, as in the `--json` reports, and an
-assertion that was not given is `null`. With no expectation, tolerance or
-drift limit, `passed` says only that the verb's own built-in conditions held, and those
+assertion that was not given is `null`. With no expectation, tolerance, drift
+limit or timing limit, `passed` says only that the verb's own built-in conditions
+held, and those
 differ by verb ([What a recorded pass rules out](#what-a-recorded-pass-rules-out)).
 `profile` is the `--profile` path as typed, or `null`.
 
@@ -254,20 +259,20 @@ differ by verb ([What a recorded pass rules out](#what-a-recorded-pass-rules-out
 | `pin-through` | `clk`, `input`, `output`, `reset`, and `enable` when read | `edge`, `latency`, `reset_active_high`, `reset_level`, `enable_active_high` (`null` without an enable) |
 | `syncserial` | `clk`, `data`, `enable` | `bits`, `lsb_first`, `edge`, `enable_active_high`, `expect` |
 | `uart` | `input` | `baud`, `parity`, `stop_bits`, `baud_tolerance`, `max_frame_drift`, `expect` |
-| `spi` | `sclk`, `mosi`, `miso` when read, `cs_n` | `mode`, `bits`, `lsb_first`, `cs_active_low`, `expect`, `expect_miso` |
+| `spi` | `sclk`, `mosi`, `miso` when read, `cs_n` | `mode`, `bits`, `lsb_first`, `cs_active_low`, `expect`, `expect_miso`, `min_sclk_high`, `min_sclk_low`, `min_cs_lead`, `min_cs_lag`, `min_mosi_setup`, `min_mosi_hold`, `min_miso_setup`, `min_miso_hold` |
 | `i2c` | `scl`, `sda` | `expect` with `address`, `read` and `data` |
 
 ### What a recorded pass rules out
 
 `passed: true` means every condition below held for the exports, plus whatever
-was asserted with `--expect`, `--expect-miso`, `--baud-tolerance` or
-`--max-frame-drift`. The built-in conditions are not the same for every verb.
+was asserted with `--expect`, `--expect-miso`, `--baud-tolerance`,
+`--max-frame-drift` or a `--min-<interval>` limit. The built-in conditions are not the same for every verb.
 In particular, only `uart` lets a truncated frame through:
 
 | Verb | Fails `passed` without any expectation | Does not fail it |
 |---|---|---|
 | `uart` | a frame with a framing error or a parity error | a frame cut off by the end of the capture (counted as truncated and not decoded, so a capture holding only one prints `0 frames` and `1 truncated` and still passes; `--max-frame-drift` does not check it either); a baud rate that differs from `--baud` (only `--baud-tolerance` checks it, pooled over all frames, and `--max-frame-drift` the worst single measured frame); a frame excluded from the baud measurement for want of an edge baseline, such as `ff` (`--max-frame-drift` skips it too, and fails only when no frame at all is measurable); a capture with no frames |
-| `spi` | a transaction cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`, `--expect-miso`); a capture with no transactions |
+| `spi` | a transaction cut off by the end of the capture; leftover bits that fill no word; with a `--min-<interval>` limit given, a transaction whose shortest interval is below it or that never shows that interval, and a capture with no transactions | wrong or missing words (`--expect`, `--expect-miso`); a capture with no transactions when no timing limit is given; any interval no limit was given for |
 | `syncserial` | an interval cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`); a capture with no intervals |
 | `i2c` | a transaction cut off by the end of the capture; an unexpected NACK (an address NACK, or a data NACK on a write) | a wrong or missing transaction (`--expect`); a capture with no transactions |
 | `pin-through` | an output that differs from the level reset forces or from the input `--latency` edges earlier; no checked clock edge at all | nothing further: the check is its own assertion |
@@ -414,6 +419,12 @@ measured. With no bound given the output and exit status are unchanged.
 Bounds that no capture could satisfy -- not finite, negative, or a minimum
 above its own maximum -- exit 2 before any file is read.
 
+Those bounds describe one channel over the whole export: they cannot tell a
+slow gap between transactions from a slow clock inside one, and they measure
+no signal against another. `slt spi` measures the timing that stage 4 asks
+for inside each decoded transaction instead ("Protocol-emulator
+milestones", stage 4).
+
 ## Profile format
 
 See [the SPI example](../examples/icepi-spi.toml) for a complete profile.
@@ -496,6 +507,50 @@ readback/internal state still needs an exposed debug path or a test wrapper;
 raw pin captures alone do not establish that program memory was written
 correctly.
 
+SPI has a stock Logic 2 analyzer, but reading its table needs the application
+and gives no exit status. `slt spi` decodes the same exports offline instead
+(`examples/icepi-spi.toml` maps `sclk = 0`, `mosi = 1`, `miso = 2`,
+`cs_n = 3`): it reports each transaction's MOSI and MISO words and exits 1 on
+an `--expect` or `--expect-miso` mismatch, leftover bits or a transaction cut
+by a chunk end, so a stage-4 run with wrong bytes can fail. It also measures,
+inside each transaction, the intervals the stage's high/low times and the
+CS boundaries need, in seconds:
+
+| Interval | `--json` key | Limit | Shortest |
+|---|---|---|---|
+| SCLK high, SCLK low | `sclk_high`, `sclk_low` | `--min-sclk-high`, `--min-sclk-low` | clock pulse whose two edges fall inside the transaction |
+| CS lead, CS lag | `cs_lead`, `cs_lag` | `--min-cs-lead`, `--min-cs-lag` | CS assertion to the first SCLK edge; last SCLK edge to CS deassertion |
+| MOSI setup, MISO setup | `mosi_setup`, `miso_setup` | `--min-mosi-setup`, `--min-miso-setup` | last data change at or before a sampling edge, to that edge |
+| MOSI hold, MISO hold | `mosi_hold`, `miso_hold` | `--min-mosi-hold`, `--min-miso-hold` | a sampling edge to the next data change |
+
+`--json` reports each as `timing` on the transaction, with the minimum over
+the transaction and the time of the SCLK edge it is measured from or to
+(`min_s`, `at_s`). A limit applies to every decoded transaction: one whose
+minimum is below it adds a `violations` entry with the transaction index,
+the time, the limit and the observed value, and the command exits 1 while
+the words are still checked against `--expect`. The rules are those of
+`slt timing`: a limit that is negative or not finite exits 2 before any file
+is read, and an interval that was never observed fails its limit rather than
+passing it. Here that is judged per transaction, so a transaction with no
+complete clock pulse fails `--min-sclk-high` even when other transactions
+have pulses, and with no decoded transaction every limit given fails. A MISO
+limit without a MISO capture exits 2. SCLK edges and data changes count only
+when they fall strictly inside the transaction, the window the decoder
+samples in, so the idle time around a transaction changes no interval; a
+data change at the same time as a sampling edge is read as the new value, as
+the decoder reads it, and has zero setup. A setup or hold with no data
+change inside the transaction on that side of the edge is reported as a
+lower bound (`lower_bound`, `at least` in the text) reaching to the CS edge,
+so a constant word gives the lead as its setup and the lag as its hold; a
+lower bound below the limit still fails, since the transaction does not show
+the limit met. A transaction that begins at the start of the capture with CS
+already asserted has no CS edge to measure a lead from, and reports none.
+Edges are recorded to one sample period of the capture, so that is the
+resolution of every interval. With no limit given, the text output and exit
+status of `slt spi` do not change, and `--record` stores each limit in
+`settings` as given or `null`. Like the other offline verbs this is
+synthetic-tested only; no SPI capture from hardware has been verified.
+
 I2C does have a stock Logic 2 analyzer, but reading its table needs the
 application and gives no exit status. `slt i2c` decodes the same exports
 offline instead (`examples/icepi-i2c.toml` maps `scl = 4`, `sda = 5`): it
@@ -507,9 +562,10 @@ by a chunk end, so a stage-5 run can fail. Like `slt uart` and `slt spi` it
 is synthetic-tested only; no I²C capture from hardware has been verified.
 
 Automation supports timed and edge-triggered captures with a bounded trigger
-wait. Aggregate pulse-width and period bounds now ship on `slt timing` (above);
-remote stimulus orchestration, per-transaction timing
-masks and automated simulation alignment remain follow-on work. VCD tick
+wait. Aggregate pulse-width and period bounds now ship on `slt timing` (above)
+and per-transaction timing limits on `slt spi` (stage 4, above); remote
+stimulus orchestration, the same limits for I2C (stage 5) and automated
+simulation alignment remain follow-on work. VCD tick
 zero is the earliest exported sample;
 align bench and simulation using a shared reset or marker signal rather than
 assuming both clocks started together.
