@@ -155,8 +155,9 @@ Not needed; the Logic Pro 16 plus the routes above covers the job.
    tested on synthetic exports only. That is separate evidence from the step 2
    smoke test, which used the real analyzer on flat inputs and carried no
    protocol traffic; no check has been verified on a capture from the board.
-   Remote stimulus coordination, per-transaction timing masks and simulation
-   alignment remain follow-on work.
+   `slt spi` and `slt i2c` also take per-transaction `--min-<interval>` timing
+   limits. Remote stimulus coordination and simulation alignment remain
+   follow-on work.
 4. **MCP** (done): Logic 2 registered, 15 tools recorded in `docs/mcp.md`.
 5. **Headless server** in CI on the Mac captain (pending): fetch the 1.1.0
    preview, `slt capture --headless`. Current bench work uses the GUI server.

@@ -168,6 +168,12 @@ uv run slt spi captures/spi-001 --channels 0,1,2,3 --mode 0 --expect 9f,00,00 \
 # Stage 5: decode I2C transactions and assert one (exit 1 on mismatch, unexpected NACK or truncation):
 uv run slt i2c captures/i2c-001 --channels 4,5 --expect 3c:w:01,02,03
 
+# Stage 5, continued: bound the timing of every transaction (exit 1 on a missed limit).
+# These are the 100 kHz I2C minimums, for one capture that holds a repeated START and a second transaction:
+uv run slt i2c captures/i2c-001 --channels 4,5 --expect 3c:w:01,02,03 \
+  --min-scl-low 4.7e-6 --min-scl-high 4.0e-6 --min-data-setup 250e-9 --min-data-hold 0 \
+  --min-start-hold 4.0e-6 --min-restart-setup 4.7e-6 --min-stop-setup 4.0e-6 --min-bus-free 4.7e-6
+
 # Each decode also takes the profile that captured the run instead of --channels and --baud.
 # --analyzer picks between icepi-uart.toml's two Async Serial analyzers:
 uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx --expect 55,00,ff
@@ -269,7 +275,7 @@ conditions held, and those differ by verb
 | `syncserial` | `clk`, `data`, `enable` | `bits`, `lsb_first`, `edge`, `enable_active_high`, `expect` |
 | `uart` | `input` | `baud`, `parity`, `stop_bits`, `baud_tolerance`, `max_frame_drift`, `expect` |
 | `spi` | `sclk`, `mosi`, `miso` when read, `cs_n` | `mode`, `bits`, `lsb_first`, `cs_active_low`, `expect`, `expect_miso`, `min_sclk_high`, `min_sclk_low`, `min_cs_lead`, `min_cs_lag`, `min_mosi_setup`, `min_mosi_hold`, `min_miso_setup`, `min_miso_hold` |
-| `i2c` | `scl`, `sda` | `expect` with `address`, `read` and `data` |
+| `i2c` | `scl`, `sda` | `expect` with `address`, `read` and `data`; `min_scl_low`, `min_scl_high`, `min_data_setup`, `min_data_hold`, `min_start_hold`, `min_restart_setup`, `min_stop_setup`, `min_bus_free` |
 | `timing` | each `--signal` name, else each file's stem | the bounds given: `min_high_pulse`, `max_low_pulse`, ... in seconds |
 
 `timing` keeps one entry per command however many signals it measured, and
@@ -291,7 +297,7 @@ lets a truncated frame through:
 | `uart` | a frame with a framing error or a parity error | a frame cut off by the end of the capture (counted as truncated and not decoded, so a capture holding only one prints `0 frames` and `1 truncated` and still passes; `--max-frame-drift` does not check it either); a baud rate that differs from `--baud` (only `--baud-tolerance` checks it, pooled over all frames, and `--max-frame-drift` the worst single measured frame); a frame excluded from the baud measurement for want of an edge baseline, such as `ff` (`--max-frame-drift` skips it too, and fails only when no frame at all is measurable); a capture with no frames |
 | `spi` | a transaction cut off by the end of the capture; leftover bits that fill no word; with a `--min-<interval>` limit given, a transaction whose shortest interval is below it or that never shows that interval, and a capture with no transactions | wrong or missing words (`--expect`, `--expect-miso`); a capture with no transactions when no timing limit is given; any interval no limit was given for |
 | `syncserial` | an interval cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`); a capture with no intervals |
-| `i2c` | a transaction cut off by the end of the capture; an unexpected NACK (an address NACK, or a data NACK on a write) | a wrong or missing transaction (`--expect`); a capture with no transactions |
+| `i2c` | a transaction cut off by the end of the capture; an unexpected NACK (an address NACK, or a data NACK on a write); with a `--min-<interval>` limit given, a transaction whose shortest interval is below it, and a capture in which no transaction shows that interval | a wrong or missing transaction (`--expect`); a capture with no transactions when no timing limit is given; a transaction without the interval, when another has it; any interval no limit was given for |
 | `pin-through` | an output that differs from the level reset forces or from the input `--latency` edges earlier; no checked clock edge at all | nothing further: the check is its own assertion |
 | `timing` | is never recorded without a bound; with one, a pulse or period outside it, and a bounded distribution with no measurement at all | every distribution left unbounded |
 
@@ -590,14 +596,68 @@ reports each transaction's START/repeated START/STOP framing, 7-bit address,
 direction, bytes and ACK/NACK, and exits 1 on an `--expect` mismatch, an
 unexpected NACK (an address NACK or a data NACK on a write — the controller
 normally NACKs a read's final byte to end the transfer) or a transaction cut
-by a chunk end, so a stage-5 run can fail. Like `slt uart` and `slt spi` it
-is synthetic-tested only; no I²C capture from hardware has been verified.
+by a chunk end, so a stage-5 run can fail. It also measures the stage's
+high/low and setup/hold intervals in each transaction, in seconds:
+
+| Interval | `--json` key | Limit | Shortest | `at_s` |
+|---|---|---|---|---|
+| SCL low, SCL high | `scl_low`, `scl_high` | `--min-scl-low`, `--min-scl-high` | complete pulse between a START and its STOP | the SCL edge that opens the pulse |
+| Data setup | `data_setup` | `--min-data-setup` | SDA change to the next SCL rise | that rise |
+| Data hold | `data_hold` | `--min-data-hold` | SCL fall to the next SDA change | that fall |
+| START hold | `start_hold` | `--min-start-hold` | SDA fall of a START or repeated START to the next SCL fall | the START |
+| Repeated START setup | `restart_setup` | `--min-restart-setup` | SCL rise to the SDA fall | the repeated START |
+| STOP setup | `stop_setup` | `--min-stop-setup` | SCL rise to the SDA rise | the STOP |
+| Bus free time | `bus_free` | `--min-bus-free` | STOP to the next START | that START |
+
+`--json` reports each as `timing` on the transaction (`min_s`, `at_s`, and
+`lower_bound`, which is always `false` here). A transaction whose minimum is
+below a limit adds a `violations` entry with the transaction index, the time,
+the limit and the observed value, and the command exits 1 while the bytes are
+still checked against `--expect`. A limit that is negative or not finite exits
+2 before any file is read. Edges are recorded to one sample period of the
+capture, so that is the resolution of every interval.
+
+Some transactions cannot hold some intervals, and that is not a violation:
+the first one of a capture chunk has no bus free time (unless a STOP precedes
+it) and one opened by a repeated START has none either; a plain START has no
+repeated START setup; a transaction ended by a repeated START has no STOP
+setup; and one in which SDA never changes while SCL is low has no data setup
+or hold. A limit whose interval **no** transaction shows fails with
+`"transaction": null`, as an unobserved bound does on `slt timing`, so
+`--min-bus-free` on a single transaction fails as not observed, as does every
+limit when nothing is decoded. Give only the limits the captured traffic can
+show.
+
+The intervals are cut as follows:
+
+- A data change is any SDA edge while SCL is low, including the one that
+  releases or pulls SDA to prepare a STOP or repeated START. The SDA edge of a
+  START or STOP is never a data setup or hold.
+- START hold is measured after a repeated START too.
+- The SCL high pulse that a repeated START falls in belongs to the transaction
+  it opens, so each pulse is counted once. The high before a START from idle
+  and the high in which the STOP comes are not complete pulses.
+- The bus free time belongs to the transaction after the gap. Any STOP starts
+  it, including one whose START was before the capture. It is never measured
+  across a chunk gap.
+- An SDA edge on the same timestamp as an SCL edge reads the new SCL level: on
+  an SCL fall it is a data change with zero hold; on an SCL rise it is a START
+  or STOP with zero setup, which in the middle of a byte also leaves the
+  transaction truncated.
+- A target that stretches the clock makes SCL low longer. That cannot break a
+  minimum, and no limit here bounds the longest stretch.
+
+With no limit given, the text output and exit status of `slt i2c` do not
+change, and `--record` stores each limit in `settings` as given or `null`.
+There are no built-in limit sets for the bus speed grades, and rise and fall
+times cannot be measured from a digital export. Like `slt uart` and `slt spi`
+it is synthetic-tested only; no I²C capture from hardware has been verified.
 
 Automation supports timed and edge-triggered captures with a bounded trigger
 wait. Aggregate pulse-width and period bounds now ship on `slt timing` (above)
-and per-transaction timing limits on `slt spi` (stage 4, above); remote
-stimulus orchestration, the same limits for I2C (stage 5) and automated
-simulation alignment remain follow-on work. VCD tick
+and per-transaction timing limits on `slt spi` (stage 4) and `slt i2c`
+(stage 5, above); remote stimulus orchestration and automated simulation
+alignment remain follow-on work. VCD tick
 zero is the earliest exported sample;
 align bench and simulation using a shared reset or marker signal rather than
 assuming both clocks started together.

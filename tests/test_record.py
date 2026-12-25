@@ -218,7 +218,17 @@ STAGE_CHECKS = pytest.mark.parametrize(
             ["--expect", "3c:w:01,02,03"],
             ["--expect", "3c:w:01,02,04"],
             {"scl": 4, "sda": 5},
-            {"expect": {"address": 0x3C, "read": False, "data": [0x01, 0x02, 0x03]}},
+            {
+                "expect": {"address": 0x3C, "read": False, "data": [0x01, 0x02, 0x03]},
+                "min_scl_low": None,
+                "min_scl_high": None,
+                "min_data_setup": None,
+                "min_data_hold": None,
+                "min_start_hold": None,
+                "min_restart_setup": None,
+                "min_stop_setup": None,
+                "min_bus_free": None,
+            },
         ),
         (
             "pin-through",
@@ -758,6 +768,31 @@ def test_spi_timing_limits_are_recorded_with_the_verdict(completed_run, capsys):
     plain, limited = _manifest(idle)["checks"]
     assert plain["passed"] is True and limited["passed"] is False
     assert limited["settings"]["min_sclk_high"] == 1.0
+
+
+def test_i2c_timing_limits_are_recorded_with_the_verdict(completed_run, capsys):
+    """The limits sit in ``settings`` as given or null, and ``passed`` is the exit status."""
+    toml = str(EXAMPLES / "icepi-i2c.toml")
+    run = _i2c(completed_run, toml)
+    base = ["i2c", str(run), "--profile", toml, "--record", "--expect", "3c:w:01,02,03"]
+    # The fixture sets data one time unit before SCL rises.
+    assert main([*base, "--min-data-setup", "1", "--min-scl-high", "2"]) == 0
+    assert main([*base, "--min-data-setup", "2"]) == 1
+    passed, failed = _manifest(run)["checks"]
+    assert passed["passed"] is True and failed["passed"] is False
+    assert "recorded i2c check (passed)" in capsys.readouterr().err
+    assert {key: value for key, value in passed["settings"].items() if value is not None} == {
+        "expect": {"address": 0x3C, "read": False, "data": [0x01, 0x02, 0x03]},
+        "min_data_setup": 1.0,
+        "min_scl_high": 2.0,
+    }
+    assert failed["settings"]["min_data_setup"] == 2.0
+    # A limit no capture could satisfy is refused before anything is recorded.
+    assert main([*base, "--min-bus-free", "nan"]) == 2
+    assert len(_manifest(run)["checks"]) == 2
+    # One transaction has no bus free time, so that limit is a recorded fail.
+    assert main([*base, "--min-bus-free", "1"]) == 1
+    assert _manifest(run)["checks"][-1]["passed"] is False
 
 
 # `slt timing`: the bounds are the assertion, and the roles are signal names or file stems.

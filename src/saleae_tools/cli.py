@@ -42,7 +42,7 @@ from saleae_tools.vcd import write_vcd
 
 if TYPE_CHECKING:
     from saleae_tools.manifest import Recorder
-    from saleae_tools.spi import Violation
+    from saleae_tools.timing import Violation
 
 RECORD_HELP = (
     "append this check's inputs, settings and pass/fail to the run.json beside the exports; "
@@ -538,15 +538,21 @@ def cmd_uart(args: argparse.Namespace) -> int:
     )
 
 
-def _print_timing(violations: Sequence[Violation], limits: Mapping[str, float]) -> None:
-    """Text report of the ``slt spi`` timing limits: a line per violation, else that they were met."""
+def _print_timing(
+    violations: Sequence[Violation], limits: Mapping[str, float], decoded: int
+) -> None:
+    """Text report of the ``--min-<interval>`` limits: a line per violation, else that they were met.
+
+    ``decoded`` is the number of transactions the limits were checked against.
+    """
     if not violations:
         print(f"timing: {len(limits)} limit{'s' if len(limits) != 1 else ''} met")
     for v in violations:
         flag = f"--min-{v.interval.replace('_', '-')}"
         interval = v.interval.replace("_", " ")
         if v.transaction is None:
-            print(f"timing violation: no transaction decoded for {flag} {v.limit_s:.6g} s")
+            missing = f"no {interval} observed" if decoded else "no transaction decoded"
+            print(f"timing violation: {missing} for {flag} {v.limit_s:.6g} s")
         elif v.observed_s is None:
             print(
                 f"timing violation: transaction {v.transaction} never has a "
@@ -655,7 +661,7 @@ def cmd_spi(args: argparse.Namespace) -> int:
     else:
         print(f"{len(txns)} transactions, {leftover} leftover bits, {result.truncated} truncated")
         if limits:
-            _print_timing(violations, limits)
+            _print_timing(violations, limits, len(txns))
         for key, m in matches:
             _print_match(key, m, "word")
     return _conclude(
@@ -754,9 +760,17 @@ def cmd_syncserial(args: argparse.Namespace) -> int:
 
 
 def cmd_i2c(args: argparse.Namespace) -> int:
-    from saleae_tools.i2c import decode, match_transaction, parse_expect
+    from saleae_tools.i2c import INTERVALS, check_limits, decode, match_transaction, parse_expect
+    from saleae_tools.timing import validate_limit
 
     try:
+        limits = {
+            f"min_{name}": limit
+            for name in INTERVALS
+            if (limit := getattr(args, f"min_{name}")) is not None
+        }
+        for name, limit in limits.items():
+            validate_limit(name, limit)
         if (selected := _profile_analyzer(args, "I2C")) is not None:
             run, analyzer = selected
             paths = [run / f"digital_{n}.bin" for n in i2c_channels(analyzer)]
@@ -791,6 +805,11 @@ def cmd_i2c(args: argparse.Namespace) -> int:
         address, read, data = expected
         report["expect"] = match = match_transaction(txns, address, read, data)
         ok = ok and bool(match["matched"])
+    violations: list[Violation] = []
+    if limits:
+        violations = check_limits(txns, limits)
+        report["violations"] = [asdict(v) for v in violations]
+        ok = ok and not violations
     if args.json:
         _emit_json(report)
     else:
@@ -800,6 +819,8 @@ def cmd_i2c(args: argparse.Namespace) -> int:
         for t in txns:
             payload = " ".join(f"{b:02x}" for b in t.data) or "-"
             print(f"  {'read' if t.read else 'write'} 0x{t.address:02x}: {payload}")
+        if limits:
+            _print_timing(violations, limits, len(txns))
         m = report.get("expect")
         if isinstance(m, dict):
             if m["matched"]:
@@ -813,7 +834,11 @@ def cmd_i2c(args: argparse.Namespace) -> int:
     asserted = (
         None if expected is None else dict(zip(("address", "read", "data"), expected, strict=True))
     )
-    return _conclude(recorder, ok, {"expect": asserted})
+    return _conclude(
+        recorder,
+        ok,
+        {"expect": asserted, **{f"min_{name}": getattr(args, f"min_{name}") for name in INTERVALS}},
+    )
 
 
 def cmd_pin_through(args: argparse.Namespace) -> int:
@@ -1160,6 +1185,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="expected transaction ADDR:w|r:BYTES, e.g. 3c:w:01,02,03; ADDR is hex, "
         "BYTES a comma-separated hex list, empty BYTES asserts address and direction only",
     )
+    from saleae_tools.i2c import INTERVALS as I2C_INTERVALS
+
+    for name, label in zip(
+        I2C_INTERVALS,
+        (
+            "SCL low time inside a transaction",
+            "SCL high time inside a transaction",
+            "data setup, from an SDA change to the next SCL rise",
+            "data hold, from an SCL fall to the next SDA change",
+            "START hold, from a START or repeated START to the SCL fall",
+            "repeated START setup, from the SCL rise to the SDA fall",
+            "STOP setup, from the SCL rise to the SDA rise",
+            "bus free time, from a STOP to the next START",
+        ),
+        strict=True,
+    ):
+        s.add_argument(
+            f"--min-{name.replace('_', '-')}",
+            type=float,
+            metavar="S",
+            help=f"shortest allowed {label}, in seconds (exit 1 if missed or never observed)",
+        )
     s.add_argument("--json", action="store_true")
     s.add_argument("--record", action="store_true", help=RECORD_HELP)
     s.set_defaults(fn=cmd_i2c)

@@ -28,6 +28,45 @@ class Distribution:
         )
 
 
+@dataclass
+class Minimum:
+    """The shortest occurrence of one interval in a decoded transaction, and where it is.
+
+    ``at_s`` is the time of the edge the interval is measured from or to; the
+    decoder that fills it says which. Both are None when the transaction holds
+    no such interval. ``lower_bound`` marks a value the true interval is at
+    least as long as; only ``slt spi`` sets it, on a setup or hold with no
+    data change inside the transaction on that side of the clock edge.
+    """
+
+    min_s: float | None = None
+    at_s: float | None = None
+    lower_bound: bool = False
+
+    def add(self, value: float, at: float, *, lower_bound: bool = False) -> None:
+        """Keep the shortest value; of two equal values the measured one beats a lower bound."""
+        if self.min_s is None or (value, lower_bound) < (self.min_s, self.lower_bound):
+            self.min_s, self.at_s, self.lower_bound = value, at, lower_bound
+
+
+@dataclass
+class Violation:
+    """A ``--min-<interval>`` limit that ``slt spi`` or ``slt i2c`` found missed.
+
+    ``observed_s`` and ``at_s`` are None when the interval was never observed,
+    and ``transaction`` is None when the miss belongs to no one transaction:
+    nothing was decoded at all, or, on ``slt i2c``, no decoded transaction
+    holds the interval.
+    """
+
+    transaction: int | None
+    interval: str
+    limit_s: float
+    observed_s: float | None
+    at_s: float | None
+    lower_bound: bool = False
+
+
 def measure(export: DigitalExport) -> dict[str, object]:
     """Measure complete pulses and like-edge periods within each chunk.
 

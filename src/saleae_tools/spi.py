@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 
 from saleae_tools.binexport import DigitalChunk, DigitalExport
-from saleae_tools.timing import validate_limit
+from saleae_tools.timing import Minimum, Violation, validate_limit
 
 #: The per-transaction intervals a ``--min-<name>`` limit can bound, in report order.
 INTERVALS = (
@@ -21,43 +21,6 @@ INTERVALS = (
     "miso_setup",
     "miso_hold",
 )
-
-
-@dataclass
-class Minimum:
-    """The shortest occurrence of one interval in a transaction, and where it is.
-
-    ``at_s`` is the time of the SCLK edge the interval is measured from or
-    to. Both are None when the transaction holds no such interval.
-    ``lower_bound`` marks a setup or hold with no data change inside the
-    transaction on that side of the edge: the value reaches only to the CS
-    edge, and the true interval is ``min_s`` or longer.
-    """
-
-    min_s: float | None = None
-    at_s: float | None = None
-    lower_bound: bool = False
-
-    def add(self, value: float, at: float, *, lower_bound: bool = False) -> None:
-        """Keep the shortest value; of two equal values the measured one beats a lower bound."""
-        if self.min_s is None or (value, lower_bound) < (self.min_s, self.lower_bound):
-            self.min_s, self.at_s, self.lower_bound = value, at, lower_bound
-
-
-@dataclass
-class Violation:
-    """A transaction that does not meet one ``--min-<interval>`` limit.
-
-    ``observed_s`` and ``at_s`` are None when the transaction never observed
-    the interval, and ``transaction`` is None when nothing was decoded at all.
-    """
-
-    transaction: int | None
-    interval: str
-    limit_s: float
-    observed_s: float | None
-    at_s: float | None
-    lower_bound: bool = False
 
 
 @dataclass
