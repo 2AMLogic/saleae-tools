@@ -2,9 +2,24 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from saleae_tools.binexport import DigitalChunk, DigitalExport
+from saleae_tools.timing import Minimum, Violation
+
+#: The per-transaction intervals a ``--min-<name>`` limit can bound, in report order.
+INTERVALS = (
+    "scl_low",
+    "scl_high",
+    "data_setup",
+    "data_hold",
+    "start_hold",
+    "restart_setup",
+    "stop_setup",
+    "bus_free",
+)
 
 
 @dataclass
@@ -17,12 +32,18 @@ class Transaction:
     data: list[int] = field(default_factory=list)
     acks: list[bool] = field(default_factory=list)  # one per byte in data
     repeated_start: bool = False  # this transaction opened on a repeated START
+    #: Per :data:`INTERVALS` entry, the shortest belonging to this transaction.
+    timing: dict[str, Minimum] = field(default_factory=lambda: _minima())
 
 
 @dataclass
 class Decoded:
     transactions: list[Transaction] = field(default_factory=list)
     truncated: int = 0  # transactions cut by a chunk end; never decoded
+
+
+def _minima() -> dict[str, Minimum]:
+    return {name: Minimum() for name in INTERVALS}
 
 
 def _bits_value(bits: list[int], width: int) -> int:
@@ -45,6 +66,37 @@ def decode(scl: DigitalExport, sda: DigitalExport) -> Decoded:
     being decoded from missing data. Conforming I2C only changes SDA while
     SCL is low; captures that put an SCL and an SDA edge on the same
     timestamp are malformed, and the SDA edge is processed first.
+
+    Each transaction also carries ``timing``, the shortest of every interval
+    in :data:`INTERVALS`; ``at_s`` is the time of the edge named last::
+
+        scl_low        SCL fall to the next rise; the fall
+        scl_high       SCL rise to the next fall; the rise
+        data_setup     SDA change to the next SCL rise; the rise
+        data_hold      SCL fall to the next SDA change; the fall
+        start_hold     START or repeated START to the next SCL fall; the START
+        restart_setup  SCL rise to the repeated START; the repeated START
+        stop_setup     SCL rise to the STOP; the STOP
+        bus_free       STOP to the next START; the START
+
+    SCL pulses are the complete ones between a START and its STOP. The high
+    pulse a repeated START falls in belongs to the transaction that START
+    opens, like its setup and hold, so every pulse is counted once. A data
+    change is any SDA edge while SCL is low, including the one that prepares
+    a STOP or repeated START; the edge of a START or STOP itself never is.
+    A stretched clock is a longer SCL low.
+
+    ``bus_free`` belongs to the transaction after the gap, and runs from any
+    STOP, including one whose START preceded the capture. It is never
+    measured across chunks. A transaction has no ``bus_free`` when it is the
+    first of its chunk with no STOP before it, or opens on a repeated START;
+    no ``restart_setup`` when it opens on a START; no ``stop_setup`` when a
+    repeated START ends it; and no data setup or hold when SDA never changes
+    while SCL is low.
+
+    An SDA edge on the same timestamp as an SCL edge reads the new SCL level:
+    with an SCL fall it is a data change with zero hold, and with an SCL rise
+    it is a START or STOP with zero setup, as the decoder takes it.
     """
     if len({len(e.chunks) for e in (scl, sda)}) != 1:
         raise ValueError("channel exports have different chunk counts")
@@ -76,6 +128,9 @@ def _decode_span(
     bits: list[int] = []
     txn: Transaction | None = None
     pending: int | None = None  # SDA sampled at a rising edge, not yet committed
+    timing = _minima()  # of the open transaction
+    last_clock: float | None = None  # the previous SCL edge since the START
+    last_stop: float | None = None  # in this chunk only: a gap is not bus free time
 
     def reset() -> None:
         nonlocal start, repeated, bits, txn, pending
@@ -85,6 +140,7 @@ def _decode_span(
         nonlocal txn
         if txn is not None and len(bits) % 9 == 0:
             txn.end_s = t_end
+            txn.timing = timing
             out.transactions.append(txn)
         else:
             out.truncated += 1
@@ -94,7 +150,11 @@ def _decode_span(
         if is_clock:
             if start is None:
                 continue
-            if ck.level_at(t) == 1:  # rising edge: sample SDA
+            rising = ck.level_at(t) == 1
+            if last_clock is not None:  # a complete pulse ends on this edge
+                timing["scl_low" if rising else "scl_high"].add(t - last_clock, last_clock)
+            last_clock = t
+            if rising:  # sample SDA
                 pending = cd.level_at(t)
             elif pending is not None:  # falling edge: commit the sample
                 bits.append(pending)
@@ -113,8 +173,15 @@ def _decode_span(
                         txn.data.append(_bits_value(bits[-9:-1], 8))
                         txn.acks.append(bits[-1] == 0)
         else:
-            if ck.level_at(t) != 1:
-                continue  # SDA change while SCL low: ordinary data
+            # clock_edges[k - 1] is the SCL edge at or before t, clock_edges[k] the next.
+            k = bisect_right(clock_edges, t)
+            if ck.level_at(t) != 1:  # SDA change while SCL low: ordinary data
+                if start is not None:
+                    if k:
+                        timing["data_hold"].add(t - clock_edges[k - 1], clock_edges[k - 1])
+                    if k < len(clock_edges):
+                        timing["data_setup"].add(clock_edges[k] - t, clock_edges[k])
+                continue
             # SDA moved while SCL high: START (fell) or STOP (rose).
             pending = None  # the sample taken by the pre-condition clock
             if cd.level_at(t) == 0:
@@ -122,10 +189,52 @@ def _decode_span(
                 if was_repeated:
                     close(t)  # the open transaction ends at this repeated START
                 start, bits, txn, repeated = t, [], None, was_repeated
-            elif start is not None:
-                close(t)
+                timing = _minima()
+                if was_repeated:
+                    if k:
+                        timing["restart_setup"].add(t - clock_edges[k - 1], t)
+                else:
+                    last_clock = None  # the pulse before a START is idle bus
+                    if last_stop is not None:
+                        timing["bus_free"].add(t - last_stop, t)
+                if k < len(clock_edges):
+                    timing["start_hold"].add(clock_edges[k] - t, t)
+            else:
+                last_stop = t
+                if start is not None:
+                    if k:
+                        timing["stop_setup"].add(t - clock_edges[k - 1], t)
+                    close(t)
     if start is not None:  # still open at the end of the shared span
         out.truncated += 1
+
+
+def check_limits(
+    transactions: Sequence[Transaction], limits: Mapping[str, float]
+) -> list[Violation]:
+    """Compare each transaction's shortest intervals against its ``min_<interval>`` limits.
+
+    Returns one record per transaction and limit where the shortest value is
+    below it, in transaction order and then :data:`INTERVALS` order; an empty
+    list means every limit given was met. A transaction without the interval
+    misses nothing, since some cannot hold one (see :func:`decode`). A limit
+    whose interval no transaction holds, which includes a run with nothing
+    decoded, is missed once with ``transaction`` None, as an empty
+    distribution violates a bound on ``slt timing``.
+    """
+    checked = [(name, limits[f"min_{name}"]) for name in INTERVALS if f"min_{name}" in limits]
+    violations: list[Violation] = []
+    for i, txn in enumerate(transactions):
+        for name, limit in checked:
+            shortest = txn.timing[name]
+            if shortest.min_s is not None and shortest.min_s < limit:
+                violations.append(Violation(i, name, limit, shortest.min_s, shortest.at_s))
+    violations += [
+        Violation(None, name, limit, None, None)
+        for name, limit in checked
+        if all(txn.timing[name].min_s is None for txn in transactions)
+    ]
+    return violations
 
 
 def parse_expect(text: str) -> tuple[int, bool, list[int] | None]:

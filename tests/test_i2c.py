@@ -6,7 +6,14 @@ import pytest
 
 from saleae_tools.binexport import DigitalChunk, DigitalExport, write_digital
 from saleae_tools.cli import main
-from saleae_tools.i2c import Transaction, decode, match_transaction, parse_expect
+from saleae_tools.i2c import (
+    INTERVALS,
+    Transaction,
+    check_limits,
+    decode,
+    match_transaction,
+    parse_expect,
+)
 
 SLOT = 4.0  # time units per bit; SCL rises at +1 and falls at +3 inside a slot
 # Channel numbers from examples/icepi-i2c.toml, in (scl, sda) order.
@@ -344,3 +351,263 @@ def test_cli_channel_range(tmp_path):
     _write_txn(bus, 0x3C, [0x01])
     d = _write(tmp_path, bus.exports())
     assert main(["i2c", str(d), "--channels", "4-5", "--expect", "3c:w:01"]) == 0
+
+
+# Per-transaction timing: one distinct duration per interval, so that a value
+# measured between the wrong edges cannot pass for the right one.
+HOLD, SETUP, HIGH = 3.0, 5.0, 11.0
+START_HOLD, RESTART_SETUP, STOP_SETUP, BUS_FREE = 13.0, 17.0, 19.0, 23.0
+BUILT = {
+    "scl_low": HOLD + SETUP,
+    "scl_high": HIGH,
+    "data_setup": SETUP,
+    "data_hold": HOLD,
+    "start_hold": START_HOLD,
+    "restart_setup": RESTART_SETUP,
+    "stop_setup": STOP_SETUP,
+    "bus_free": BUS_FREE,
+}
+
+
+class _TimedBus(_Bus):
+    """A bus with the durations above. Every method leaves ``t`` on its last edge,
+    except ``stop``, which leaves it where the next START is due."""
+
+    def start(self):
+        self._set("sda", 0)
+        self.t += START_HOLD
+        self._set("scl", 0)
+
+    def _rise_with(self, bit: int):
+        self.t += HOLD
+        self._set("sda", bit)
+        self.t += SETUP
+        self._set("scl", 1)
+
+    def clock(self, bit: int):
+        self._rise_with(bit)
+        self.t += HIGH
+        self._set("scl", 0)
+
+    def restart(self):
+        self._rise_with(1)
+        self.t += RESTART_SETUP
+        self.start()
+
+    def stop(self):
+        self._rise_with(0)
+        self.t += STOP_SETUP
+        self._set("sda", 1)
+        self.t += BUS_FREE
+
+
+def _three_transactions() -> _TimedBus:
+    """A write, a read on a repeated START, and a second write after a STOP."""
+    bus = _TimedBus()
+    bus.start()
+    bus.byte(0x3C << 1, True)
+    bus.byte(0x01, True)
+    bus.restart()
+    bus.byte((0x3C << 1) | 1, True)
+    bus.byte(0xA5, False)
+    bus.stop()
+    _write_txn(bus, 0x3C, [0x5A])
+    return bus
+
+
+def _minimum_values(t: Transaction) -> dict[str, float | None]:
+    return {name: m.min_s for name, m in t.timing.items()}
+
+
+def _all_limits(values: dict[str, float]) -> list[str]:
+    return [a for name, v in values.items() for a in (f"--min-{name.replace('_', '-')}", str(v))]
+
+
+def _run(tmp_path: Path, sig, *flags: str) -> int:
+    d = _write(tmp_path, sig)
+    return main(["i2c", str(d), "--channels", "4,5", *flags])
+
+
+def test_every_interval_matches_the_constructed_value():
+    r = decode(*_three_transactions().exports())
+    assert r.truncated == 0
+    first, second, third = r.transactions
+    assert list(first.timing) == list(INTERVALS)
+    assert _minimum_values(first) == BUILT | dict.fromkeys(
+        ("restart_setup", "stop_setup", "bus_free")
+    )
+    assert _minimum_values(second) == BUILT | {"bus_free": None}
+    assert _minimum_values(third) == BUILT | {"restart_setup": None}
+    # The time of each minimum: an SCL edge, or the condition itself.
+    assert first.timing["start_hold"].at_s == first.start_s == 10.0
+    assert first.timing["scl_low"].at_s == 23.0  # the fall after the START
+    assert first.timing["scl_high"].at_s == 31.0
+    assert first.timing["data_hold"].at_s == 42.0  # address 0x78: SDA first moves in bit two
+    assert first.timing["data_setup"].at_s == 50.0
+    assert second.timing["restart_setup"].at_s == second.start_s
+    assert second.timing["start_hold"].at_s == second.start_s
+    assert second.timing["stop_setup"].at_s == second.end_s
+    assert third.timing["bus_free"].at_s == third.start_s == second.end_s + BUS_FREE
+    assert not any(m.lower_bound for t in r.transactions for m in t.timing.values())
+
+
+def test_the_edges_of_a_start_and_stop_are_not_data_edges():
+    # Address 0x00, write, all ACK: SDA is low from the START to the STOP, so
+    # the only SDA edges in the capture are those two conditions.
+    bus = _TimedBus()
+    _write_txn(bus, 0x00, [0x00])
+    scl, sda = bus.exports()
+    assert sda.chunks[0].num_transitions == 2
+    [t] = decode(scl, sda).transactions
+    assert t.timing["data_setup"].min_s is None and t.timing["data_hold"].min_s is None
+    violations = check_limits([t], {"min_data_setup": 1.0, "min_data_hold": 1.0})
+    assert [(v.transaction, v.interval) for v in violations] == [
+        (None, "data_setup"),
+        (None, "data_hold"),
+    ]
+
+
+@pytest.mark.parametrize("condition", ["restart", "stop"])
+def test_the_sda_change_preparing_a_condition_is_a_data_change(condition):
+    # The only data change is the one made while SCL is low before the condition.
+    bus = _TimedBus()
+    bus.start()
+    if condition == "restart":
+        bus.byte(0x00, True)
+        bus.restart()  # releases SDA high while SCL is low
+        bus.byte(0x00, True)
+        bus.stop()
+    else:
+        bus.byte(0x00, False)  # NACK leaves SDA high, so STOP must pull it low
+        bus.stop()
+    first = decode(*bus.exports()).transactions[0]
+    assert first.timing["data_setup"].min_s == SETUP
+    assert first.timing["data_hold"].min_s == HOLD
+
+
+def test_sda_edge_on_an_scl_edge_reads_the_new_level():
+    bus = _TimedBus()
+    _write_txn(bus, 0x3C, [0x01])
+    scl, sda = bus.exports()
+    changes = sda.chunks[0].transitions
+    # Move the first data change back onto the SCL fall before it: zero hold.
+    changes[1] -= HOLD
+    [t] = decode(scl, sda).transactions
+    assert (t.timing["data_hold"].min_s, t.timing["data_hold"].at_s) == (0.0, changes[1])
+    # Move the STOP edge back onto the SCL rise before it: a STOP with zero setup.
+    changes[-1] -= STOP_SETUP
+    [t] = decode(scl, sda).transactions
+    assert t.timing["stop_setup"].min_s == 0.0
+
+
+def test_a_stop_without_a_start_begins_a_bus_free_time():
+    bus = _TimedBus()
+    bus._set("scl", 0)  # the capture opens inside a transaction
+    bus.stop()
+    _write_txn(bus, 0x3C, [0x01])
+    [t] = decode(*bus.exports()).transactions
+    assert t.timing["bus_free"].min_s == BUS_FREE
+
+
+def test_a_chunk_gap_is_not_bus_free_time(tmp_path):
+    b1, b2 = _TimedBus(), _TimedBus(t0=5000.0)
+    _write_txn(b1, 0x10, [0x01])
+    _write_txn(b2, 0x11, [0x02])
+    (c1, d1), (c2, d2) = b1.chunk_pair(0.0, b1.t), b2.chunk_pair(4000.0, b2.t)
+    sig = (DigitalExport(1, [c1, c2]), DigitalExport(1, [d1, d2]))
+    r = decode(*sig)
+    assert [t.timing["bus_free"].min_s for t in r.transactions] == [None, None]
+    assert _run(tmp_path, sig, "--min-bus-free", "1") == 1
+
+
+def test_cli_every_limit_met_exits_zero(tmp_path, capsys):
+    sig = _three_transactions().exports()
+    assert _run(tmp_path, sig, *_all_limits({n: v - 0.5 for n, v in BUILT.items()})) == 0
+    assert "timing: 8 limits met" in capsys.readouterr().out
+    # A value equal to its limit meets it.
+    assert _run(tmp_path, sig, *_all_limits(BUILT)) == 0
+
+
+@pytest.mark.parametrize("name", INTERVALS)
+def test_cli_each_limit_fails_on_its_own_interval(tmp_path, capsys, name):
+    sig = _three_transactions().exports()
+    flag = f"--min-{name.replace('_', '-')}"
+    assert _run(tmp_path, sig, flag, str(BUILT[name] + 0.5), "--json") == 1
+    violations = json.loads(capsys.readouterr().out)["violations"]
+    assert violations
+    assert {(v["interval"], v["observed_s"]) for v in violations} == {(name, BUILT[name])}
+
+
+def test_cli_negative_control_a_late_sda_change_fails_setup_but_still_decodes(tmp_path, capsys):
+    bus = _TimedBus()
+    _write_txn(bus, 0x3C, [0x01])
+    bus.start()
+    bus.byte(0x3C << 1, True)
+    mark = bus.t  # an SCL fall: the second bit of 0x5a raises SDA one slot later
+    bus.byte(0x5A, True)
+    bus.stop()
+    slot = HOLD + SETUP + HIGH
+    change, rise = mark + slot + HOLD, mark + slot + HOLD + SETUP
+    bus.sda_t[bus.sda_t.index(change)] = rise - 0.5
+    flags = ("--expect", "3c:w:5a", "--min-data-setup", "1")
+    assert _run(tmp_path, bus.exports(), *flags, "--json") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["expect"]["matched"] is True and out["unexpected_nacks"] == 0
+    assert out["violations"] == [
+        {
+            "transaction": 1,
+            "interval": "data_setup",
+            "limit_s": 1.0,
+            "observed_s": 0.5,
+            "at_s": rise,
+            "lower_bound": False,
+        }
+    ]
+    assert out["transactions"][1]["timing"]["data_setup"] == {
+        "min_s": 0.5,
+        "at_s": rise,
+        "lower_bound": False,
+    }
+    assert _run(tmp_path, bus.exports(), *flags) == 1
+    text = capsys.readouterr().out
+    assert (
+        f"timing violation: transaction 1 at {rise:.6g} s: "
+        "data setup 0.5 s is below --min-data-setup 1 s"
+    ) in text
+    assert "expect: matched transaction 1" in text
+
+
+def test_cli_without_limits_keeps_its_text_output(tmp_path, capsys):
+    assert _run(tmp_path, _three_transactions().exports(), "--expect", "3c:r:a5") == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "3 transactions, 0 unexpected NACKs, 0 truncated",
+        "  write 0x3c: 01",
+        "  read 0x3c: a5",
+        "  write 0x3c: 5a",
+        "expect: matched transaction 1",
+    ]
+    assert _run(tmp_path, _three_transactions().exports(), "--json") == 0
+    assert "violations" not in json.loads(capsys.readouterr().out)
+
+
+def test_cli_bus_free_limit_with_one_transaction_is_not_observed(tmp_path, capsys):
+    bus = _TimedBus()
+    _write_txn(bus, 0x3C, [0x01])
+    assert _run(tmp_path, bus.exports(), "--min-bus-free", "1e-6") == 1
+    assert "timing violation: no bus free observed for --min-bus-free 1e-06 s" in (
+        capsys.readouterr().out
+    )
+
+
+def test_cli_limit_without_a_decoded_transaction_exits_one(tmp_path, capsys):
+    assert _run(tmp_path, _Bus().exports(), "--min-scl-high", "1e-6") == 1
+    assert "timing violation: no transaction decoded for --min-scl-high 1e-06 s" in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("limit", ["nan", "inf", "-1"])
+def test_cli_rejects_an_impossible_limit_before_reading_a_file(tmp_path, capsys, limit):
+    missing = str(tmp_path / "missing")
+    assert main(["i2c", missing, "--channels", "4,5", "--min-stop-setup", limit]) == 2
+    assert "--min-stop-setup must " in capsys.readouterr().err

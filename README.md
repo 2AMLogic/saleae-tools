@@ -48,7 +48,7 @@ this package's Ruff checks.
 | `saleae_tools.uart` | stdlib | Offline UART frame decoder (parity, stop bits, framing errors) and repeating-pattern check; measures bit time, baud error and worst per-frame drift (in bits, where 0.5 is the mis-decode threshold) from intra-frame edges, excluding frames with too short an edge baseline; chunk-cut frames are counted as truncated. |
 | `saleae_tools.spi` | stdlib | Offline SPI decoder (modes 0-3, word size, bit order) over `digital_N.bin` exports; reports MOSI/MISO words per CS transaction and counts truncated transactions and leftover bits. Each transaction also carries its shortest SCLK high and low time, CS lead and lag, and MOSI/MISO setup and hold; `--min-<interval>` limits in seconds make them a per-transaction check. Synthetic-tested only; no iCEPi SPI capture has been verified. |
 | `saleae_tools.syncserial` | stdlib | Offline decoder for the program loader's custom synchronous serial interface (bring-up stage 2), which has no stock Logic 2 analyzer. A thin adapter over `saleae_tools.spi`: a required enable line gates each interval of fixed-width words, sampled on a selectable clock edge. Synthetic-tested only; no iCEPi loader capture has been verified. |
-| `saleae_tools.i2c` | stdlib | Offline I2C decoder (START / repeated START / STOP, 7-bit address, ACK/NACK per byte) over `digital_N.bin` exports; `--expect ADDR:w|r:BYTES` asserts one transaction, and a controller-NACKed final read byte is not a failure. Synthetic-tested only; no iCEPi I²C capture has been verified. |
+| `saleae_tools.i2c` | stdlib | Offline I2C decoder (START / repeated START / STOP, 7-bit address, ACK/NACK per byte) over `digital_N.bin` exports; `--expect ADDR:w|r:BYTES` asserts one transaction, and a controller-NACKed final read byte is not a failure. Each transaction also carries its shortest SCL low and high time, data setup and hold, START, repeated START and STOP timing and the bus free time before it; `--min-<interval>` limits in seconds make them a check. Synthetic-tested only; no iCEPi I²C capture has been verified. |
 | `saleae_tools.pinthrough` | stdlib | Offline check for the bring-up stage 1 pin-through stub: over `clk`, `ui_in_0`, `uo_out_0`, `rst_n` and optional `ena` exports it verifies that reset forces the output level and that the output tracks the input by `--latency` clock edges, and exits 1 on a mismatch or a capture with no checked clock edge. Synthetic-tested only; no iCEPi pin-through capture has been verified. |
 | `saleae_tools.manifest` | stdlib | Appends a check's inputs, effective settings and pass/fail to the `checks` list of a completed run's `run.json` (`--record`), hashing the bytes each check decodes and comparing them with the manifest's SHA-256, then replacing the file in one rename under a lock that keeps concurrent checks' entries. |
 | `saleae_tools.mcp` | stdlib | Enumerates the tools on Logic 2's built-in MCP server, since Saleae does not publish the list. |
@@ -113,6 +113,10 @@ slt syncserial captures/loader-001 --channels 12,11,10 --expect a5a5,1234
 # Decode I2C transactions (scl,sda from examples/icepi-i2c.toml) and assert one (exit 1 on mismatch, unexpected NACK or truncation)
 slt i2c captures/i2c-001 --channels 4,5 --expect 3c:w:01,02,03
 
+# The same, bounding the timing of every transaction (exit 1 on a missed limit)
+slt i2c captures/i2c-001 --channels 4,5 --expect 3c:w:01,02,03 \
+  --min-scl-low 4.7e-6 --min-scl-high 4.0e-6 --min-data-setup 250e-9 --min-start-hold 4.0e-6
+
 # Check the stage-1 pin-through (clk,ui_in_0,uo_out_0,rst_n[,ena] from examples/icepi-pin-through.toml):
 # reset forces the output level and the output follows the input by --latency clock edges
 # (exit 1 on a mismatch or a capture with no checked clock edge)
@@ -155,8 +159,8 @@ PyPI client uses the running GUI automation server.
 `status: "complete"` in `run.json` only says the exports were written. Add
 `--record` to `slt pin-through`, `syncserial`, `uart`, `spi`, `i2c`, or to
 `slt timing` with at least one bound, to append that check's verb, input
-files, effective settings (expected words, tolerance, SPI timing limits, or
-the `timing` bounds given) and `passed` to the manifest's `checks` list, next
+files, effective settings (expected words, tolerance, SPI or I2C timing limits,
+or the `timing` bounds given) and `passed` to the manifest's `checks` list, next
 to the artifact hashes.
 `passed` is the same verdict as the exit status, so an exit-1 mismatch is kept
 as `"passed": false`. Nothing is recorded, and the command exits 2, when the
@@ -210,6 +214,23 @@ without a MISO capture, or a limit that is negative or not finite, exits 2.
 With no limit given the text output and exit status are unchanged. Edges are
 recorded to one sample period of the capture, so that is the resolution of
 every interval.
+
+`slt i2c` does the same for each I2C transaction: SCL low and high (complete
+pulses between a START and its STOP), data setup (SDA change to the next SCL
+rise) and hold (SCL fall to the next SDA change), START hold, repeated START
+setup, STOP setup and the bus free time before the transaction. Eight
+`--min-<interval>` limits in seconds (`--min-scl-low`, `--min-scl-high`,
+`--min-data-setup`, `--min-data-hold`, `--min-start-hold`,
+`--min-restart-setup`, `--min-stop-setup`, `--min-bus-free`) make them a check
+that exits 1 with a `violations` list, while the bytes are still checked
+against `--expect`. Unlike SPI, a transaction that cannot hold an interval (a
+plain START has no repeated START setup) is not a violation; a limit whose
+interval no transaction in the run shows is one. A stretched clock only
+lengthens SCL low, so it cannot break a minimum. A limit that is negative or
+not finite exits 2, and with no limit given the text output and exit status are
+unchanged. The resolution is one sample period of the capture. The
+[bench workflow](docs/bringup.md#protocol-emulator-milestones) defines each
+interval and its edge cases.
 
 ## Enabling the servers in Logic 2
 

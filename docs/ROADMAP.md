@@ -41,7 +41,7 @@ Python 3.12 and 3.13, `.github/workflows/ci.yml`):
   | 2: loader | `slt syncserial --expect` | `syncserial.py` | #28 via #38, 2026-11-14 |
   | 3: UART | `slt uart --expect`, `--baud-tolerance` | `uart.py` | #7 via #8; pooled baud measurement #30 via #47, 2026-11-15; worst per-frame drift open in #99 |
   | 4: SPI | `slt spi --expect`, `--min-<interval>` | `spi.py` | #12 via #13, 2026-11-07; per-transaction timing limits #116 via #124 |
-  | 5: I2C | `slt i2c --expect` | `i2c.py` | #27 via #44, 2026-11-15 |
+  | 5: I2C | `slt i2c --expect`, `--min-<interval>` | `i2c.py` | #27 via #44, 2026-11-15; per-transaction timing limits #125 |
 
 - **Bounds on `slt timing`** (`timing.py`), so a pulse-width or period
   measurement can fail a run (#29 via #35, 2026-11-15).
@@ -51,6 +51,12 @@ Python 3.12 and 3.13, `.github/workflows/ci.yml`):
   when any transaction misses one or never shows it (#116 via #124,
   2026-12-25). Ties the stage-4 high/low times to a decoded transaction, which
   the aggregate bounds cannot.
+- **Per-transaction timing limits on `slt i2c`** (`i2c.py`): each decoded
+  transaction carries its shortest SCL low and high time, data setup and hold,
+  START hold, repeated START setup, STOP setup and the bus free time before it,
+  and eight `--min-<interval>` limits fail a run when a transaction misses one
+  or no transaction shows it (#125). Covers the stage-5 high/low and
+  setup/hold intervals.
 - **Profile-driven offline decode.** `slt uart`, `slt spi`, `slt syncserial`
   and `slt i2c` take `--profile` plus a run directory and resolve channels and
   analyzer settings from the TOML (#87 via #88). `slt pin-through` gained
@@ -96,14 +102,11 @@ Both fit one pull request and need no hardware.
 
 ## Next
 
-`bringup.md` ("Protocol-emulator milestones") names three pieces of follow-on
+`bringup.md` ("Protocol-emulator milestones") names two pieces of follow-on
 work left after the aggregate bounds on `slt timing` and the per-transaction
-limits on `slt spi`. The repository does not rank them; see the open questions.
+limits on `slt spi` and `slt i2c`. The repository does not rank them; see the
+open questions.
 
-- **Timing limits for I2C.** Stage 5 asks for high/low times and setup/hold
-  intervals. Stage 4 has them on `slt spi` (#116); `slt i2c` measures none,
-  and the aggregate `slt timing` bounds do not tie an interval to a decoded
-  transaction.
 - **Simulation alignment.** Compare a capture VCD against a simulation VCD
   from a shared reset or marker edge, as `bringup.md` advises doing by hand.
   Question first: is a stdlib VCD reader enough, and what tolerance model is
@@ -155,8 +158,8 @@ limits on `slt spi`. The repository does not rank them; see the open questions.
    and the README still describe it as incoming, as of 2026-09-22. If it has,
    which stage's real capture should be recorded first?
 2. With an offline check landed for all five stages, what should hardware-free
-   work build next: I2C timing limits, simulation alignment, or remote
-   stimulus orchestration? `bringup.md` lists the follow-on work without an order.
+   work build next: simulation alignment or remote stimulus orchestration?
+   `bringup.md` lists the follow-on work without an order.
 3. Is the headless server (build step 5) still wanted, given that bench work
    uses the GUI automation server and the preview needs a machine with the
    analyzer attached?
