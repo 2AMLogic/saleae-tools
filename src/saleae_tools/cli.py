@@ -674,14 +674,7 @@ def cmd_spi(args: argparse.Namespace) -> int:
             "cs_active_low": options.cs_active_low,
             "expect": expected,
             "expect_miso": expected_miso,
-            "min_sclk_high": args.min_sclk_high,
-            "min_sclk_low": args.min_sclk_low,
-            "min_cs_lead": args.min_cs_lead,
-            "min_cs_lag": args.min_cs_lag,
-            "min_mosi_setup": args.min_mosi_setup,
-            "min_mosi_hold": args.min_mosi_hold,
-            "min_miso_setup": args.min_miso_setup,
-            "min_miso_hold": args.min_miso_hold,
+            **{f"min_{name}": getattr(args, f"min_{name}") for name in INTERVALS},
         },
     )
 
