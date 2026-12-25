@@ -7,7 +7,7 @@ import json
 import math
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,6 +42,7 @@ from saleae_tools.vcd import write_vcd
 
 if TYPE_CHECKING:
     from saleae_tools.manifest import Recorder
+    from saleae_tools.spi import Violation
 
 RECORD_HELP = (
     "append this check's inputs, settings and pass/fail to the run.json beside the exports; "
@@ -537,10 +538,43 @@ def cmd_uart(args: argparse.Namespace) -> int:
     )
 
 
+def _print_timing(violations: Sequence[Violation], limits: Mapping[str, float]) -> None:
+    """Text report of the ``slt spi`` timing limits: a line per violation, else that they were met."""
+    if not violations:
+        print(f"timing: {len(limits)} limit{'s' if len(limits) != 1 else ''} met")
+    for v in violations:
+        flag = f"--min-{v.interval.replace('_', '-')}"
+        interval = v.interval.replace("_", " ")
+        if v.transaction is None:
+            print(f"timing violation: no transaction decoded for {flag} {v.limit_s:.6g} s")
+        elif v.observed_s is None:
+            print(
+                f"timing violation: transaction {v.transaction} never has a "
+                f"{interval} for {flag} {v.limit_s:.6g} s"
+            )
+        elif v.lower_bound:
+            print(
+                f"timing violation: transaction {v.transaction} at {v.at_s:.6g} s: "
+                f"{interval} is at least {v.observed_s:.6g} s, "
+                f"which does not prove {flag} {v.limit_s:.6g} s"
+            )
+        else:
+            print(
+                f"timing violation: transaction {v.transaction} at {v.at_s:.6g} s: "
+                f"{interval} {v.observed_s:.6g} s is below {flag} {v.limit_s:.6g} s"
+            )
+
+
 def cmd_spi(args: argparse.Namespace) -> int:
-    from saleae_tools.spi import decode
+    from saleae_tools.spi import INTERVALS, check_limits, decode, validate_limits
 
     try:
+        limits = {
+            f"min_{name}": limit
+            for name in INTERVALS
+            if (limit := getattr(args, f"min_{name}")) is not None
+        }
+        validate_limits(limits)
         options, miso_path = SpiOptions(), None
         if (selected := _profile_analyzer(args, "SPI")) is not None:
             run, analyzer = selected
@@ -563,6 +597,10 @@ def cmd_spi(args: argparse.Namespace) -> int:
         ):
             miso_path = None
         sclk_path, mosi_path, cs_n_path = paths
+        miso_limits = [name for name in limits if name.startswith("min_miso_")]
+        if miso_limits and miso_path is None:
+            flags = ", ".join("--" + name.replace("_", "-") for name in miso_limits)
+            raise ValueError(f"{flags} need{'s' if len(miso_limits) == 1 else ''} a MISO capture")
         recorder = _recorder(
             args,
             "spi",
@@ -607,10 +645,17 @@ def cmd_spi(args: argparse.Namespace) -> int:
             report[key] = asdict(m)
             matches.append((key, m))
             ok = ok and m.matched
+    violations: list[Violation] = []
+    if limits:
+        violations = check_limits(txns, limits)
+        report["violations"] = [asdict(v) for v in violations]
+        ok = ok and not violations
     if args.json:
         _emit_json(report)
     else:
         print(f"{len(txns)} transactions, {leftover} leftover bits, {result.truncated} truncated")
+        if limits:
+            _print_timing(violations, limits)
         for key, m in matches:
             _print_match(key, m, "word")
     return _conclude(
@@ -623,6 +668,14 @@ def cmd_spi(args: argparse.Namespace) -> int:
             "cs_active_low": options.cs_active_low,
             "expect": expected,
             "expect_miso": expected_miso,
+            "min_sclk_high": args.min_sclk_high,
+            "min_sclk_low": args.min_sclk_low,
+            "min_cs_lead": args.min_cs_lead,
+            "min_cs_lag": args.min_cs_lag,
+            "min_mosi_setup": args.min_mosi_setup,
+            "min_mosi_hold": args.min_mosi_hold,
+            "min_miso_setup": args.min_miso_setup,
+            "min_miso_hold": args.min_miso_hold,
         },
     )
 
@@ -1024,6 +1077,28 @@ def build_parser() -> argparse.ArgumentParser:
         "--expect", help="comma-separated hex MOSI words expected to repeat, e.g. 9f,00,00"
     )
     s.add_argument("--expect-miso", help="comma-separated hex MISO words expected to repeat")
+    from saleae_tools.spi import INTERVALS
+
+    for name, label in zip(
+        INTERVALS,
+        (
+            "SCLK high time inside a transaction",
+            "SCLK low time inside a transaction",
+            "time from CS assertion to the first SCLK edge",
+            "time from the last SCLK edge to CS deassertion",
+            "MOSI setup before a sampling edge",
+            "MOSI hold after a sampling edge",
+            "MISO setup before a sampling edge (needs a MISO capture)",
+            "MISO hold after a sampling edge (needs a MISO capture)",
+        ),
+        strict=True,
+    ):
+        s.add_argument(
+            f"--min-{name.replace('_', '-')}",
+            type=float,
+            metavar="S",
+            help=f"shortest allowed {label}, in seconds; every transaction must meet it (exit 1)",
+        )
     s.add_argument("--json", action="store_true")
     s.add_argument("--record", action="store_true", help=RECORD_HELP)
     s.set_defaults(fn=cmd_spi)

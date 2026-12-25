@@ -1,4 +1,5 @@
 import array
+import json
 from pathlib import Path
 
 import pytest
@@ -186,6 +187,9 @@ def test_cli_json_names_words_not_mosi(tmp_path, capsys):
     out = capsys.readouterr().out
     assert '"interval_count": 1' in out
     assert '"words"' in out and "mosi" not in out and "miso" not in out
+    # The SPI engine's per-transaction timing stays out of the loader's report.
+    (interval,) = json.loads(out)["intervals"]
+    assert set(interval) == {"start_s", "end_s", "words", "leftover_bits"}
 
 
 def test_cli_text_report(tmp_path, capsys):
