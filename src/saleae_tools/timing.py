@@ -70,20 +70,29 @@ def measure(export: DigitalExport) -> dict[str, object]:
     }
 
 
+def validate_limit(name: str, limit: float) -> None:
+    """Reject one bound that no capture could satisfy.
+
+    ``name`` is the settings key, ``min_<key>`` or ``max_<key>``; the message
+    names its flag. ``argparse`` accepts ``nan``, ``inf`` and negative seconds
+    through ``type=float``; none of them describe a duration. A ``0`` limit
+    is legal. Raises ``ValueError``, which the CLI turns into exit 2.
+    """
+    flag = "--" + name.replace("_", "-")
+    if not math.isfinite(limit):
+        raise ValueError(f"{flag} must be a finite number of seconds")
+    if limit < 0:
+        raise ValueError(f"{flag} must not be negative")
+
+
 def validate_bounds(bounds: Mapping[str, float]) -> None:
     """Reject bounds that no capture could satisfy, before any file is read.
 
-    Keys are ``min_<key>``/``max_<key>`` over :data:`BOUNDED`. ``argparse``
-    accepts ``nan``, ``inf`` and negative seconds through ``type=float``;
-    none of them describe a pulse width. ``min == max`` and a ``0`` minimum
-    are legal. Raises ``ValueError``, which the CLI turns into exit 2.
+    Keys are ``min_<key>``/``max_<key>`` over :data:`BOUNDED`. Each bound
+    gets the :func:`validate_limit` rule, and ``min == max`` is legal.
     """
     for name, limit in bounds.items():
-        flag = "--" + name.replace("_", "-")
-        if not math.isfinite(limit):
-            raise ValueError(f"{flag} must be a finite number of seconds")
-        if limit < 0:
-            raise ValueError(f"{flag} must not be negative")
+        validate_limit(name, limit)
     for key in BOUNDED:
         low, high = bounds.get(f"min_{key}"), bounds.get(f"max_{key}")
         if low is not None and high is not None and low > high:

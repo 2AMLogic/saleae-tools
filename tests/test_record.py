@@ -165,6 +165,14 @@ STAGE_CHECKS = pytest.mark.parametrize(
                 "cs_active_low": True,
                 "expect": [0x9F, 0x00, 0xA5],
                 "expect_miso": [0x12, 0x34, 0xFF],
+                "min_sclk_high": None,
+                "min_sclk_low": None,
+                "min_cs_lead": None,
+                "min_cs_lag": None,
+                "min_mosi_setup": None,
+                "min_mosi_hold": None,
+                "min_miso_setup": None,
+                "min_miso_hold": None,
             },
         ),
         (
@@ -693,3 +701,39 @@ def test_a_uart_pass_does_not_rule_out_a_truncated_frame(completed_run, capsys):
     # Only an expectation makes the recorded verdict say anything about the frames.
     assert main([*check, "--expect", "55"]) == 1
     assert _manifest(run)["checks"][-1]["passed"] is False
+
+
+def test_spi_timing_limits_are_recorded_with_the_verdict(completed_run, capsys):
+    """The limits sit in ``settings`` as given or null, and ``passed`` is the exit status."""
+    toml = str(EXAMPLES / "icepi-spi.toml")
+    run = _spi(completed_run, toml)
+    base = ["spi", str(run), "--profile", toml, "--record"]
+    check = [*base, "--expect", "9f,00,a5"]
+    # The fixture sets data one slot before its sampling edge and holds it three.
+    assert main([*check, "--min-mosi-setup", "0.5", "--min-miso-hold", "2.5"]) == 0
+    assert main([*check, "--min-mosi-setup", "2"]) == 1
+    passed, failed = _manifest(run)["checks"]
+    assert passed["passed"] is True and failed["passed"] is False
+    assert "recorded spi check (passed)" in capsys.readouterr().err
+    limits = [key for key in passed["settings"] if key.startswith("min_")]
+    assert {key: passed["settings"][key] for key in limits} == {
+        "min_sclk_high": None,
+        "min_sclk_low": None,
+        "min_cs_lead": None,
+        "min_cs_lag": None,
+        "min_mosi_setup": 0.5,
+        "min_mosi_hold": None,
+        "min_miso_setup": None,
+        "min_miso_hold": 2.5,
+    }
+    assert {key: failed["settings"][key] for key in limits}["min_mosi_setup"] == 2.0
+    # A limit no capture could satisfy is refused before anything is recorded.
+    assert main([*base, "--min-sclk-high", "nan"]) == 2
+    assert len(_manifest(run)["checks"]) == 2
+    # A limit with nothing decoded to check it against is a fail, not a pass.
+    idle = completed_run(toml, "idle", sclk=IDLE, mosi=IDLE, miso=IDLE, cs_n=IDLE)
+    assert main(["spi", str(idle), "--profile", toml, "--record"]) == 0
+    assert main(["spi", str(idle), "--profile", toml, "--record", "--min-sclk-high", "1"]) == 1
+    plain, limited = _manifest(idle)["checks"]
+    assert plain["passed"] is True and limited["passed"] is False
+    assert limited["settings"]["min_sclk_high"] == 1.0
