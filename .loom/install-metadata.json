@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.176",
-  "loom_commit": "9365bd4a9619b16d3c4233b5de83d551db5b5b6c",
+  "loom_version": "0.20.184",
+  "loom_commit": "d759acccbdebca9bd104f922ae131cd5ab8a6949",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -863,8 +863,21 @@
     ".loom/scripts/tests/test-check-guards-installed.sh",
     ".loom/scripts/tests/test-check-main-freshness.sh",
     ".loom/scripts/tests/test-safe-stash-pop.sh",
-    ".loom/scripts/verify-token-precedence.sh"
+    ".loom/scripts/verify-token-precedence.sh",
+    ".loom/scripts/lib/agent-scope.sh",
+    ".loom/scripts/lib/spawn-codex-headless.sh",
+    ".loom/scripts/tests/test-spawn-agent-scope.sh",
+    ".loom/scripts/tests/test-sweep-lease-fence-native.sh",
+    ".loom/scripts/tests/test-sweep-lease-publish-native.sh",
+    ".loom/scripts/tests/test-sweep-lease-renew-native.sh",
+    ".loom/scripts/cli/loom-daemon-quiesce.sh",
+    ".loom/scripts/lib/run-job-exec.sh",
+    ".loom/scripts/lib/systemd-user.sh",
+    ".loom/scripts/tests/lib/trust-stub.sh",
+    ".loom/scripts/tests/test-champion-post-claim-recheck.sh",
+    ".loom/scripts/tests/test-loom-daemon-quiesce.sh",
+    ".loom/scripts/tests/test-merge-pr-loom-pr-label-guard.sh"
   ],
-  "requires_daemon": "0.20.176",
-  "last_resync": "2026-12-24"
+  "requires_daemon": "0.20.178",
+  "last_resync": "2026-12-25"
 }
