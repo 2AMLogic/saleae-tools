@@ -267,7 +267,8 @@ differ by verb ([What a recorded pass rules out](#what-a-recorded-pass-rules-out
 `timing` keeps one entry per command however many signals it measured, and
 `passed` is `true` only when every export met every bound. `--record` without a
 bound is refused (exit 2): there would be no assertion, so a recorded pass
-would say nothing.
+would say nothing. So are two files with one stem, which could not both be
+kept.
 
 ### What a recorded pass rules out
 

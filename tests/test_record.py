@@ -705,9 +705,9 @@ def _square(pulse_s: float) -> be.DigitalExport:
     return be.DigitalExport(1, [be.DigitalChunk(0, 0.0, end, array.array("d", edges), 1e9)])
 
 
-def _timing_run(completed_run) -> Path:
+def _timing_run(completed_run, name="run") -> Path:
     """uart_tx pulses are 2 us, uart_rx pulses 4 us; rst_n and event stay idle."""
-    return completed_run(UART, uart_tx=_square(2e-6), uart_rx=_square(4e-6))
+    return completed_run(UART, name, uart_tx=_square(2e-6), uart_rx=_square(4e-6))
 
 
 TIMING_PROFILE = ["--profile", UART, "--signal", "uart_tx,uart_rx"]
@@ -783,6 +783,20 @@ def test_timing_record_roles_are_file_stems_without_a_profile(completed_run):
     assert [i["file"] for i in failed["inputs"]] == ["digital_6.bin", "digital_7.bin"]
     assert failed["settings"] == {"min_high_pulse": 3e-6}
     assert passed["settings"] == {"max_high_pulse": 5e-6}
+
+
+def test_timing_record_refuses_files_that_share_a_stem(completed_run, capsys):
+    """Each export is kept under its stem: two of one name could not both be recorded."""
+    first, second = _timing_run(completed_run, "first"), _timing_run(completed_run, "second")
+    before = [(run / "run.json").read_bytes() for run in (first, second)]
+    same_name = [str(first / "digital_6.bin"), str(second / "digital_6.bin")]
+    for files in (same_name, [same_name[0]] * 2):
+        assert main(["timing", *files, "--min-high-pulse", "1e-6", "--record"]) == 2
+        assert "stem" in capsys.readouterr().err
+    assert [(run / "run.json").read_bytes() for run in (first, second)] == before
+    # Plain, the same two files are still one row each.
+    assert main(["timing", *same_name, "--min-high-pulse", "3e-6"]) == 1
+    assert [r["path"] for r in json.loads(capsys.readouterr().out)] == same_name
 
 
 def test_timing_records_an_empty_distribution_as_a_fail(completed_run, capsys):

@@ -191,14 +191,18 @@ def _timing_inputs(args: argparse.Namespace) -> list[tuple[str, Path]]:
 
     Under ``--profile`` the positional is a run directory and each role is a
     ``--signal`` name, resolved through the profile's ``[signals]``; the two
-    flags go together. Otherwise each role is the file's stem.
+    flags go together. Otherwise each role is the file's stem, so two files
+    that share a stem are refused: the recorder would keep only the last.
     """
     if args.signal is not None and args.profile is None:
         raise ValueError("--signal names a --profile's signals; give --profile")
     if args.profile is not None and args.signal is None:
         raise ValueError("--profile needs --signal: the signals to measure, e.g. uart_tx,uart_rx")
     if args.profile is None:
-        return [(Path(p).stem, Path(p)) for p in args.files]
+        inputs = [(Path(p).stem, Path(p)) for p in args.files]
+        if len({role for role, _ in inputs}) != len(inputs):
+            raise ValueError("--record keeps each export under its file stem; give distinct stems")
+        return inputs
     run, profile = _run_dir(args), _decode_profile(args)
     names = [name.strip() for name in args.signal.split(",")]
     if "" in names:
