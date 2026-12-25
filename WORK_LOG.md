@@ -4,6 +4,17 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #123**: feat: let slt timing take --profile --signal and record its bounds verdict
+- **PR #124**: feat: bound SPI timing per transaction with --min-<interval> limits on slt spi
+- **PR #122**: feat: fail slt uart on the worst per-frame drift with --max-frame-drift
+- **PR #120**: perf: binary-search the clock edges of each SPI transaction
+- **Issue #119** (closed): Let slt timing take a profile signal name and record its bounds verdict in run.json
+- **Issue #116** (closed): Add per-transaction SPI timing limits to slt spi: clock high/low, CS lead/lag, setup and hold
+- **Issue #118** (closed): Let slt uart fail on worst per-frame drift: --baud-tolerance passes when fast and slow frames cancel
+- **Issue #117** (closed): SPI decode rescans every clock edge of the chunk for each transaction, so its time grows quadratically
+
 ### 2026-12-21
 
 - **PR #114**: test: share mock bench fixture across session and record suites
