@@ -94,8 +94,11 @@ slt timing captures/uart-001 --profile examples/icepi-uart.toml --signal uart_tx
 # Decode UART bytes and assert a repeating pattern (exit 1 on mismatch/errors)
 slt uart captures/uart-001/digital_6.bin --baud 115200 --expect 55,00,ff
 
-# Report measured baud and drift too; exit 1 when the error exceeds --baud-tolerance
+# Report measured baud and drift too; exit 1 when the pooled error exceeds --baud-tolerance
 slt uart captures/uart-001/digital_6.bin --baud 115200 --baud-tolerance 0.02
+
+# Or exit 1 when the worst single frame's drift exceeds --max-frame-drift bits (0.5 is the mis-decode threshold)
+slt uart captures/uart-001/digital_6.bin --baud 115200 --max-frame-drift 0.2
 
 # Decode SPI words (D0..D3 = sclk,mosi,miso,cs_n) and assert MOSI (exit 1 on mismatch, truncation or leftover bits)
 slt spi captures/spi-001 --channels 0,1,2,3 --mode 0 --expect 9f,00,00

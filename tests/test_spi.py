@@ -1,11 +1,14 @@
 import array
+import random
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from saleae_tools import spi
 from saleae_tools.binexport import DigitalChunk, DigitalExport, write_digital
 from saleae_tools.cli import main
-from saleae_tools.spi import decode
+from saleae_tools.spi import Transaction, _words, decode
 
 SLOT = 4.0  # time units per bit
 
@@ -15,11 +18,15 @@ def _bits(word, bits, msb_first):
     return [(word >> k) & 1 for k in order]
 
 
-def _signals(txns, *, mode=0, bits=8, msb_first=True, drop_last_bits=0, cut=False):
+def _signals(
+    txns, *, mode=0, bits=8, msb_first=True, drop_last_bits=0, cut=False, clock_outside_cs=False
+):
     """Build (sclk, mosi, miso, cs_n) exports; txns is a list of (mosi, miso) word lists.
 
     Per bit slot: CPHA=0 sets data at +0, leading edge +1, trailing edge +3;
     CPHA=1 has leading edge +1, sets data at +2, trailing edge +3.
+    ``clock_outside_cs`` also toggles the clock while CS is idle, at 4.0, 8.0
+    and in the gap after every transaction, without moving any transaction.
     """
     cpol, cpha = (1 if mode >= 2 else 0), mode & 1
     trans: dict[str, list[float]] = {"sclk": [], "mosi": [], "miso": [], "cs": []}
@@ -31,6 +38,9 @@ def _signals(txns, *, mode=0, bits=8, msb_first=True, drop_last_bits=0, cut=Fals
             level[name] = lvl
 
     t = 10.0
+    if clock_outside_cs:
+        set_("sclk", 1 - cpol, 4.0)
+        set_("sclk", cpol, 8.0)
     for mo, mi in txns:
         set_("cs", 0, t)
         mbits = [b for w in mo for b in _bits(w, bits, msb_first)]
@@ -49,6 +59,9 @@ def _signals(txns, *, mode=0, bits=8, msb_first=True, drop_last_bits=0, cut=Fals
         if cut:
             break
         set_("cs", 1, t)
+        if clock_outside_cs:
+            set_("sclk", 1 - cpol, t + SLOT)
+            set_("sclk", cpol, t + 2 * SLOT)
         t += 3 * SLOT
     end = t + SLOT
 
@@ -113,6 +126,136 @@ def test_missing_miso():
 def test_cs_glitch_without_clock_is_empty():
     r = decode(*_signals([([], [])]))
     assert r.transactions[0].mosi == [] and r.leftover_bits == 0
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+def test_clock_toggling_while_cs_is_idle_is_ignored(mode):
+    txns = [([0x9F, 0x00], [0x12, 0x34]), ([], []), ([0xA5], [0x5A])]
+    busy = decode(*_signals(txns, mode=mode, clock_outside_cs=True), mode=mode)
+    assert busy == decode(*_signals(txns, mode=mode), mode=mode)
+    assert [t.mosi for t in busy.transactions] == [[0x9F, 0x00], [], [0xA5]]
+
+
+class _Counted(list):
+    """A transitions array that counts every entry read, by index or by iteration."""
+
+    def __init__(self, items):
+        super().__init__(items)
+        self.reads = 0
+
+    def __getitem__(self, index):
+        self.reads += 1
+        return super().__getitem__(index)
+
+    def __iter__(self):
+        for index in range(len(self)):
+            yield self[index]
+
+
+def _clock_reads(n_txn):
+    """Clock-edge entries read while decoding ``n_txn`` one-word transactions in one chunk."""
+    sclk, mosi, miso, cs_n = _signals([([0xA5], [0x3C])] * n_txn)
+    chunk = sclk.chunks[0]
+    counted = _Counted(chunk.transitions)
+    decode(DigitalExport(1, [replace(chunk, transitions=counted)]), mosi, miso, cs_n)
+    return counted.reads
+
+
+def test_clock_entries_read_grow_in_proportion_to_transaction_count():
+    """The work is counted, not timed: doubling N must not quadruple the reads.
+
+    Each transaction reads only its own sampled edges plus two binary searches
+    of about log2(edges) entries each, so twice the transactions read a little
+    over twice as much. A decoder that rescans the chunk per transaction reads
+    every edge every time, which quadruples.
+    """
+    small, big = _clock_reads(200), _clock_reads(400)
+    assert big < 3 * small
+
+
+def _full_scan_transaction(ck, cm, mi, start, stop, sample_level, bits, msb_first):
+    """``spi._transaction`` as of c61e622: walks every clock edge of the chunk."""
+    mosi_bits, miso_bits = [], []
+    for k, t in enumerate(ck.transitions):
+        if start < t < stop and (ck.initial_state ^ ((k + 1) & 1)) == sample_level:
+            mosi_bits.append(cm.level_at(t))
+            if mi is not None:
+                miso_bits.append(mi.level_at(t))
+    words, leftover = _words(mosi_bits, bits, msb_first)
+    txn = Transaction(start, stop, words, None, leftover)
+    if mi is not None:
+        txn.miso = _words(miso_bits, bits, msb_first)[0]
+    return txn
+
+
+def _random_signals(rng, *, n_chunks, with_miso):
+    """Random (sclk, mosi, miso, cs_n) exports of ``n_chunks`` chunks each.
+
+    Each chunk is a grid of one-unit slots from a random begin time. CS toggles
+    at up to six slots and the clock at up to half of them; half of the CS
+    edges also get a clock edge, exactly in time. The data lines change at up
+    to a third of the slots. ``miso`` is None unless ``with_miso``.
+    """
+    chunks = []
+    begin = 0.0
+    for _ in range(n_chunks):
+        begin += rng.uniform(1.0, 50.0)
+        n_slots = rng.randint(20, 120)
+        cs = rng.sample(range(n_slots), rng.randint(0, 6))
+        sclk = set(rng.sample(range(n_slots), rng.randint(0, n_slots // 2)))
+        sclk.update(t for t in cs if rng.random() < 0.5)
+        times = {
+            "sclk": sorted(sclk),
+            "mosi": sorted(rng.sample(range(n_slots), rng.randint(0, n_slots // 3))),
+            "miso": sorted(rng.sample(range(n_slots), rng.randint(0, n_slots // 3)))
+            if with_miso
+            else [],
+            "cs": sorted(cs),
+        }
+        inits = {name: rng.randint(0, 1) for name in times}
+        chunks.append((begin, begin + n_slots, times, inits))
+        begin += n_slots
+
+    def export(name):
+        return DigitalExport(
+            1,
+            [
+                DigitalChunk(inits[name], b, e, array.array("d", [b + t for t in times[name]]), 1e6)
+                for b, e, times, inits in chunks
+            ],
+        )
+
+    return export("sclk"), export("mosi"), export("miso") if with_miso else None, export("cs")
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+@pytest.mark.parametrize("with_miso", [True, False])
+def test_decode_matches_full_scan_reference(mode, with_miso, monkeypatch):
+    rng = random.Random(mode * 2 + with_miso)
+    cases = []
+    for _ in range(30):
+        sig = _random_signals(rng, n_chunks=rng.randint(1, 4), with_miso=with_miso)
+        options = {
+            "mode": mode,
+            "bits": rng.choice([1, 4, 8, 16]),
+            "msb_first": rng.random() < 0.5,
+            "cs_active_low": rng.random() < 0.5,
+        }
+        cases.append((sig, options))
+    with monkeypatch.context() as patch:
+        patch.setattr(spi, "_transaction", _full_scan_transaction)
+        reference = [decode(*sig, **options) for sig, options in cases]
+    decoded = [decode(*sig, **options) for sig, options in cases]
+    assert decoded == reference
+    assert sum(len(t.mosi) for r in decoded for t in r.transactions) > 0
+    assert sum(r.truncated for r in decoded) > 0 and sum(r.leftover_bits for r in decoded) > 0
+    on_cs_edges = sum(
+        t in sclk.chunks[i].transitions
+        for (sclk, _, _, cs), _ in cases
+        for i, chunk in enumerate(cs.chunks)
+        for t in chunk.transitions
+    )
+    assert on_cs_edges > 0
 
 
 def test_bad_mode_and_chunk_mismatch():

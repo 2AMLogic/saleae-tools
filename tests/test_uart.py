@@ -36,6 +36,21 @@ def _chunk(data, baud, *, scale=1.0, start=0.0, tail=None, **kw):
     return DigitalChunk(1, start, end, trans, 1e9)
 
 
+def _stream(spec, baud, *, start=0.0):
+    """Idle-high chunk carrying ``(byte, scale)`` frames back to back, each at its own bit time."""
+    t = start + 2 / baud
+    trans = array.array("d")
+    state = 1
+    for byte, scale in spec:
+        bit = scale / baud
+        for lv in _bits(byte):
+            if lv != state:
+                trans.append(t)
+                state = lv
+            t += bit
+    return DigitalChunk(1, start, t + 2 / baud, trans, 1e9)
+
+
 def _roundtrip(tmp_path, chunks):
     path = tmp_path / "digital_6.bin"
     write_digital(path, DigitalExport(1, chunks))
@@ -99,6 +114,26 @@ def test_measure_zero_frames_are_kept():
     assert [f.byte for f in r.frames] == [0x00] * 3
     assert r.bit_time_s == pytest.approx(1 / 115200)
     assert r.frames_excluded == 0
+
+
+@pytest.mark.parametrize("scale", [1.043, 1.046, 0.955])
+def test_measure_zero_frame_up_to_the_decode_limit(scale):
+    # The single edge of 0x00 sits 0.4 bit or more off its boundary here; the
+    # frame still decodes, so its bit time must still be measured.
+    r = decode(DigitalExport(1, [_stream([(0x00, scale), (0x55, scale)], 115200)]), 115200)
+    assert not any(f.framing_error for f in r.frames)
+    assert [f.bit_time_s for f in r.frames] == pytest.approx([scale / 115200] * 2)
+    assert r.bit_time_s == pytest.approx(scale / 115200)
+    assert r.frames_excluded == 0
+
+
+def test_measure_drops_a_zero_frame_once_its_stop_bit_is_missed():
+    # At 1.0556 the edge of 0x00 lies exactly between boundaries 9 and 10 and the
+    # stop-bit sample has left the stop bit: no bit time, and a framing error says so.
+    r = decode(DigitalExport(1, [_stream([(0x00, 1.0556), (0x55, 1.0556)], 115200)]), 115200)
+    assert r.frames[0].framing_error and r.frames[0].bit_time_s is None
+    assert r.frames_excluded == 1
+    assert r.frames[1].bit_time_s == pytest.approx(1.0556 / 115200)
 
 
 def test_measure_wide_frame():
