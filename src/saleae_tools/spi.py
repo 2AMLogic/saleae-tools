@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 
 from saleae_tools.binexport import DigitalChunk, DigitalExport
@@ -104,13 +105,20 @@ def _transaction(
     bits: int,
     msb_first: bool,
 ) -> Transaction:
+    """Sample the clock edges strictly between ``start`` and ``stop``.
+
+    The clock's edges are ascending, so the ones inside the transaction are a
+    contiguous run of indices, found by binary search. An edge level with a CS
+    edge is not sampled. The polarity of an edge stays tied to its index in the
+    chunk, so edges outside every transaction still count towards parity.
+    """
     mosi_bits: list[int] = []
     miso_bits: list[int] = []
-    for k, t in enumerate(ck.transitions):
-        if t <= start or t >= stop:
-            continue
+    ts = ck.transitions
+    for k in range(bisect_right(ts, start), bisect_left(ts, stop)):
         if (ck.initial_state ^ ((k + 1) & 1)) != sample_level:
             continue
+        t = ts[k]
         mosi_bits.append(cm.level_at(t))
         if mi is not None:
             miso_bits.append(mi.level_at(t))
