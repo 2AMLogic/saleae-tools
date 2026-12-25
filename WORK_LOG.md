@@ -6,6 +6,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ### 2026-12-25
 
+- **PR #129**: feat: bound I2C timing per transaction with --min-<interval> limits on slt i2c
+- **Issue #125** (closed): Add per-transaction I2C timing limits to slt i2c: SCL high/low, setup, hold and bus free time
 - **PR #123**: feat: let slt timing take --profile --signal and record its bounds verdict
 - **PR #124**: feat: bound SPI timing per transaction with --min-<interval> limits on slt spi
 - **PR #122**: feat: fail slt uart on the worst per-frame drift with --max-frame-drift
