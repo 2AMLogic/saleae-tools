@@ -211,7 +211,6 @@ def _transaction(
     for t, level in edges:
         if level != sample_level:
             continue
-            continue
         mosi_bits.append(cm.level_at(t))
         _setup_hold(timing, "mosi", cm, t, start, stop)
         if mi is not None:
