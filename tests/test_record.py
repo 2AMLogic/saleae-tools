@@ -693,3 +693,209 @@ def test_a_uart_pass_does_not_rule_out_a_truncated_frame(completed_run, capsys):
     # Only an expectation makes the recorded verdict say anything about the frames.
     assert main([*check, "--expect", "55"]) == 1
     assert _manifest(run)["checks"][-1]["passed"] is False
+
+
+# `slt timing`: the bounds are the assertion, and the roles are signal names or file stems.
+
+
+def _square(pulse_s: float) -> be.DigitalExport:
+    """Two complete cycles of a 50 % duty square wave: every pulse ``pulse_s`` long."""
+    edges = [1e-6 + n * pulse_s for n in range(4)]
+    end = edges[-1] + pulse_s
+    return be.DigitalExport(1, [be.DigitalChunk(0, 0.0, end, array.array("d", edges), 1e9)])
+
+
+def _timing_run(completed_run) -> Path:
+    """uart_tx pulses are 2 us, uart_rx pulses 4 us; rst_n and event stay idle."""
+    return completed_run(UART, uart_tx=_square(2e-6), uart_rx=_square(4e-6))
+
+
+TIMING_PROFILE = ["--profile", UART, "--signal", "uart_tx,uart_rx"]
+
+
+def test_timing_records_a_met_and_a_missed_bound_as_separate_entries(completed_run, capsys):
+    run = _timing_run(completed_run)
+    before = _manifest(run)
+    base = ["timing", str(run), *TIMING_PROFILE, "--record"]
+    assert main([*base, "--max-high-pulse", "5e-6"]) == 0
+    assert "recorded timing check (passed)" in capsys.readouterr().err
+    assert main([*base, "--min-high-pulse", "3e-6"]) == 1
+    assert "recorded timing check (failed)" in capsys.readouterr().err
+
+    after = _manifest(run)
+    passed, failed = after.pop("checks")
+    assert after == before  # the run's own fields, exactly as the capture wrote them
+    hashes = {a["file"]: a["sha256"] for a in before["artifacts"]}
+    inputs = [
+        {"role": "uart_tx", "file": "digital_6.bin", "sha256": hashes["digital_6.bin"]},
+        {"role": "uart_rx", "file": "digital_7.bin", "sha256": hashes["digital_7.bin"]},
+    ]
+    for record, verdict, settings in (
+        (passed, True, {"max_high_pulse": 5e-6}),
+        (failed, False, {"min_high_pulse": 3e-6}),
+    ):
+        assert record["verb"] == "timing"
+        assert record["passed"] is verdict
+        assert record["profile"] == UART
+        assert record["inputs"] == inputs
+        assert record["settings"] == settings
+    assert passed != failed
+
+
+def test_timing_profile_reads_the_named_signals_and_reports_them(completed_run, capsys):
+    run = _timing_run(completed_run)
+    before = (run / "run.json").read_bytes()
+    signals = ["--profile", UART, "--signal", "uart_rx,uart_tx", "--max-high-pulse", "5e-6"]
+    assert main(["timing", str(run), *signals]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [(r["signal"], r["path"]) for r in rows] == [
+        ("uart_rx", str(run / "digital_7.bin")),
+        ("uart_tx", str(run / "digital_6.bin")),
+    ]
+    assert [r["high_pulse"]["min_s"] for r in rows] == pytest.approx([4e-6, 2e-6])
+    assert [r["violations"] for r in rows] == [[], []]
+    assert (run / "run.json").read_bytes() == before  # no --record, no write
+    assert not (run / LOCK_FILE).exists()
+
+
+@pytest.mark.parametrize("with_profile", [True, False], ids=["profile", "file"])
+def test_timing_record_needs_a_bound(completed_run, capsys, with_profile):
+    run = _timing_run(completed_run)
+    path = run / "run.json"
+    targets = [str(run), *TIMING_PROFILE] if with_profile else [str(run / "digital_6.bin")]
+    before = path.read_bytes()
+    assert main(["timing", *targets, "--record"]) == 2
+    assert "bound" in capsys.readouterr().err
+    assert path.read_bytes() == before
+    assert not (run / LOCK_FILE).exists()
+
+
+def test_timing_record_roles_are_file_stems_without_a_profile(completed_run):
+    run = _timing_run(completed_run)
+    files = [str(run / "digital_6.bin"), str(run / "digital_7.bin")]
+    # One entry per command, passed only when every file met every bound: uart_tx alone misses.
+    assert main(["timing", *files, "--min-high-pulse", "3e-6", "--record"]) == 1
+    assert main(["timing", *files, "--max-high-pulse", "5e-6", "--record"]) == 0
+    failed, passed = _manifest(run)["checks"]
+    assert failed["passed"] is False and passed["passed"] is True
+    assert failed["profile"] is None and passed["profile"] is None
+    assert [i["role"] for i in failed["inputs"]] == ["digital_6", "digital_7"]
+    assert [i["file"] for i in failed["inputs"]] == ["digital_6.bin", "digital_7.bin"]
+    assert failed["settings"] == {"min_high_pulse": 3e-6}
+    assert passed["settings"] == {"max_high_pulse": 5e-6}
+
+
+def test_timing_records_an_empty_distribution_as_a_fail(completed_run, capsys):
+    run = _timing_run(completed_run)
+    hashes = {a["file"]: a["sha256"] for a in _manifest(run)["artifacts"]}
+    check = ["timing", str(run), "--profile", UART, "--signal", "event"]
+    assert main([*check, "--min-high-pulse", "1e-9", "--record"]) == 1
+    (record,) = _manifest(run)["checks"]
+    assert record["passed"] is False
+    assert record["inputs"] == [
+        {"role": "event", "file": "digital_13.bin", "sha256": hashes["digital_13.bin"]}
+    ]
+    violation = json.loads(capsys.readouterr().out)[0]["violations"][0]
+    assert violation["distribution"] == "high_pulse" and violation["observed_s"] is None
+
+
+def test_timing_plain_invocation_is_unchanged_and_writes_nothing(completed_run, capsys):
+    run = _timing_run(completed_run)
+    listing = sorted(p.name for p in run.iterdir())
+    file = str(run / "digital_6.bin")
+    assert main(["timing", file]) == 0
+    assert "violations" not in json.loads(capsys.readouterr().out)[0]
+    assert main(["timing", file, "--min-high-pulse", "3e-6"]) == 1
+    row = json.loads(capsys.readouterr().out)[0]
+    assert row["path"] == file and "signal" not in row
+    assert row["violations"][0]["distribution"] == "high_pulse"
+    assert sorted(p.name for p in run.iterdir()) == listing
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        pytest.param(["--signal", "uart_tx"], id="signal-without-profile"),
+        pytest.param(["--profile", UART], id="profile-without-signal"),
+        pytest.param(["--profile", UART, "--signal", ""], id="empty-signal"),
+        pytest.param(["--profile", UART, "--signal", "uart_tx,uart_tx"], id="repeated-signal"),
+        pytest.param(["--profile", UART, "--signal", "uart_tx,,uart_rx"], id="blank-signal"),
+        pytest.param(["--profile", UART, "--signal", "nosuch"], id="unknown-signal"),
+    ],
+)
+def test_timing_refuses_a_profile_and_signal_that_do_not_fit(completed_run, capsys, flags):
+    run = _timing_run(completed_run)
+    path = run / "run.json"
+    before = path.read_bytes()
+    for extra in ([], ["--record"]):
+        assert main(["timing", str(run), *flags, "--min-high-pulse", "1e-6", *extra]) == 2
+        printed = capsys.readouterr()
+        assert printed.out == "" and "error:" in printed.err
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("count", [1, 2], ids=["one-file", "two-files"])
+def test_timing_profile_takes_one_run_directory(completed_run, capsys, count):
+    run = _timing_run(completed_run)
+    files = [str(run / f"digital_{n}.bin") for n in (6, 7)][:count]
+    assert main(["timing", *files, *TIMING_PROFILE, "--min-high-pulse", "1e-6", "--record"]) == 2
+    assert "run directory" in capsys.readouterr().err
+    assert "checks" not in _manifest(run)
+
+
+@pytest.mark.parametrize("broken", ["missing", "malformed"])
+def test_timing_read_errors_exit_2_only_under_the_new_flags(completed_run, capsys, broken):
+    """Plain, a read error is exit 1 as before; under --record, --profile or --signal it is 2."""
+    run = _timing_run(completed_run)
+    file = run / "digital_6.bin"
+    if broken == "missing":
+        file.unlink()
+    else:
+        file.write_bytes(b"not an export" * 2)
+    before = (run / "run.json").read_bytes()
+    bound = ["--min-high-pulse", "1e-6"]
+    assert main(["timing", str(file), *bound]) == 1  # the same status as a missed bound, as before
+    capsys.readouterr()
+    profiled = [str(run), "--profile", UART, "--signal", "uart_tx"]
+    for targets, extra in (([str(file)], ["--record"]), (profiled, []), (profiled, ["--record"])):
+        assert main(["timing", *targets, *bound, *extra]) == 2
+        printed = capsys.readouterr()
+        assert printed.out == "" and "error:" in printed.err
+    assert (run / "run.json").read_bytes() == before
+
+
+def test_timing_record_refuses_a_changed_export_and_an_uncompleted_run(completed_run, capsys):
+    run = _timing_run(completed_run)
+    path = run / "run.json"
+    check = ["timing", str(run), *TIMING_PROFILE, "--max-high-pulse", "5e-6"]
+    # Rewritten after the run: these bytes would pass, but they are not the hashed artifact.
+    be.write_digital(run / "digital_6.bin", _square(4e-6))
+    before = path.read_bytes()
+    assert main([*check, "--record"]) == 2
+    assert "sha256" in capsys.readouterr().err
+    assert path.read_bytes() == before
+    assert main(check) == 0  # read-only: the profile does not consult run.json
+    capsys.readouterr()
+
+    # A run that did not complete takes no result.
+    manifest = json.loads(path.read_text())
+    for status in ("running", "failed", "timeout"):
+        path.write_text(json.dumps({**manifest, "status": status}, indent=2) + "\n")
+        before = path.read_bytes()
+        assert main([*check, "--record"]) == 2
+        printed = capsys.readouterr()
+        assert status in printed.err and "complete" in printed.err
+        assert printed.out == ""  # refused before the check ran: nothing that reads as a pass
+        assert path.read_bytes() == before
+    assert main(check) == 0  # without --record the exports are measured whatever run.json says
+
+
+def test_timing_record_refuses_an_export_the_manifest_did_not_hash(completed_run, capsys):
+    run = _timing_run(completed_run)
+    before = (run / "run.json").read_bytes()
+    stray = run / "digital_5.bin"  # never exported by this run
+    be.write_digital(stray, _square(2e-6))
+    assert main(["timing", str(stray), "--min-high-pulse", "1e-6", "--record"]) == 2
+    assert "digital_5.bin" in capsys.readouterr().err
+    assert main(["timing", str(stray), "--min-high-pulse", "1e-6"]) == 0
+    assert (run / "run.json").read_bytes() == before

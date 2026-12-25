@@ -142,6 +142,7 @@ uv run slt capture --profile examples/icepi-uart.toml \
 
 # Pulse widths and periods from exports, with no Logic 2 dependency:
 uv run slt timing captures/uart-001/digital_6.bin
+uv run slt timing captures/uart-001 --profile examples/icepi-uart.toml --signal uart_tx,uart_rx
 
 # Stage 1: check the pin-through registers (exit 1 on a reset or tracking mismatch, or no checked edge):
 uv run slt pin-through captures/pin-001 --channels 12,11,15,8,9 --latency 1
@@ -172,6 +173,8 @@ uv run slt pin-through captures/pin-001 --profile examples/icepi-pin-through.tom
 # Add --record to keep a check's verdict, pass or fail, in the run's own run.json.
 # Without it a check only reads the run directory.
 uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx --expect 55,00,ff --record
+uv run slt timing captures/uart-001 --profile examples/icepi-uart.toml --signal uart_tx \
+  --min-high-pulse 8e-6 --max-rising-period 9e-6 --record
 
 # Re-decode an existing .sal with edited analyzer settings; no device needed.
 uv run slt export captures/uart-001/capture.sal \
@@ -185,7 +188,10 @@ other flags still override the profile. `slt syncserial` has no analyzer to
 read; it takes `clk`, `serial_data` and `mode` from `icepi-loader.toml`, with
 bits, edge and enable polarity left to the flags. `slt pin-through` likewise
 takes `clk`, `ui_in_0`, `uo_out_0`, `rst_n` and, when the profile has it, `ena`
-from `icepi-pin-through.toml`. A setting the offline decoder
+from `icepi-pin-through.toml`. `slt timing` has no analyzer to name its
+channels either, so it takes the run directory with `--profile` only together
+with `--signal NAME[,NAME...]`, the signals to measure, and each row of its
+report carries that `signal` name. A setting the offline decoder
 cannot apply, such as 7-bit frames or an inverted line, exits 2 rather than
 decoding with other settings than Logic 2 used, as does `--profile` together
 with `--channels` or a list of channel files.
@@ -198,23 +204,26 @@ Each output directory must be new or empty. A run writes:
 - `capture.sal`: original capture plus configured analyzers, with `--save`.
 - `run.json`: status, resolved profile, requested acquisition settings, versions,
   selected device, user note, and SHA-256 hashes of the completed artifacts.
-  Stage checks run later with `--record` add a `checks` list (next section).
+  Checks run later with `--record` add a `checks` list (next section).
 
 ## Recording check results
 
 `status: "complete"` says the exports were written, not that they passed
 anything. `--record` on a stage check (`slt pin-through`, `slt syncserial`,
-`slt uart`, `slt spi`, `slt i2c`) appends that check's verdict to the `run.json`
-beside the exports it read, so a copied run directory says which assertions it
-passed and failed without rerunning them. It works with `--profile`,
-`--channels` or plain channel files, as long as every file read sits in one
-run directory. Without `--record` a check never writes there.
+`slt uart`, `slt spi`, `slt i2c`) or on a bounded `slt timing` appends that
+check's verdict to the `run.json` beside the exports it read, so a copied run
+directory says which assertions it passed and failed without rerunning them.
+It works with `--profile`, `--channels` or plain channel files, as long as
+every file read sits in one run directory. Without `--record` a check never
+writes there.
 
 ```bash
 uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx \
   --expect 55,00,ff --record        # exit 0, appends "passed": true
 uv run slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx \
   --expect 55,00,fe --record        # exit 1, appends "passed": false
+uv run slt timing captures/uart-001 --profile examples/icepi-uart.toml --signal uart_tx \
+  --min-high-pulse 8e-6 --record    # exit 0 or 1, by whether every pulse met the bound
 ```
 
 Each entry of `checks` holds the settings the check applied and its outcome:
@@ -253,13 +262,19 @@ differ by verb ([What a recorded pass rules out](#what-a-recorded-pass-rules-out
 | `uart` | `input` | `baud`, `parity`, `stop_bits`, `baud_tolerance`, `expect` |
 | `spi` | `sclk`, `mosi`, `miso` when read, `cs_n` | `mode`, `bits`, `lsb_first`, `cs_active_low`, `expect`, `expect_miso` |
 | `i2c` | `scl`, `sda` | `expect` with `address`, `read` and `data` |
+| `timing` | each `--signal` name, else each file's stem | the bounds given: `min_high_pulse`, `max_low_pulse`, ... in seconds |
+
+`timing` keeps one entry per command however many signals it measured, and
+`passed` is `true` only when every export met every bound. `--record` without a
+bound is refused (exit 2): there would be no assertion, so a recorded pass
+would say nothing.
 
 ### What a recorded pass rules out
 
 `passed: true` means every condition below held for the exports, plus whatever
-was asserted with `--expect`, `--expect-miso` or `--baud-tolerance`. The
-built-in conditions are not the same for every verb. In particular, only
-`uart` lets a truncated frame through:
+was asserted with `--expect`, `--expect-miso`, `--baud-tolerance` or a `slt
+timing` bound. The built-in conditions are not the same for every verb. In
+particular, only `uart` lets a truncated frame through:
 
 | Verb | Fails `passed` without any expectation | Does not fail it |
 |---|---|---|
@@ -268,12 +283,14 @@ built-in conditions are not the same for every verb. In particular, only
 | `syncserial` | an interval cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`); a capture with no intervals |
 | `i2c` | a transaction cut off by the end of the capture; an unexpected NACK (an address NACK, or a data NACK on a write) | a wrong or missing transaction (`--expect`); a capture with no transactions |
 | `pin-through` | an output that differs from the level reset forces or from the input `--latency` edges earlier; no checked clock edge at all | nothing further: the check is its own assertion |
+| `timing` | is never recorded without a bound; with one, a pulse or period outside it, and a bounded distribution with no measurement at all | every distribution left unbounded |
 
 So a `uart` entry with `"expect": null` and `"baud_tolerance": null` says
 only that the frames it could decode had valid framing and parity. Give
 `--expect`, and `--baud-tolerance` where the rate matters, when the recorded
 verdict has to say more. The `settings` of each entry show which assertions
-were made.
+were made. For `timing` they are the bounds that were applied, so the entry
+says exactly which pulse widths and periods were checked.
 
 ### When nothing is recorded
 
@@ -283,6 +300,7 @@ recorded. Nothing is recorded, and the command exits 2, when:
 - the directory has no readable version-1 `run.json`, or its status is
   `running`, `failed` or `timeout`. This is refused before the check prints
   anything. The same check without `--record` still runs on such a directory.
+- `slt timing` was given `--record` without a bound.
 - an export the check reads is not listed under `artifacts`, cannot be read,
   or does not have the SHA-256 recorded there. Each export is read once, and
   that read is both hashed and decoded, so the digest in an entry is of the
@@ -291,14 +309,19 @@ recorded. Nothing is recorded, and the command exits 2, when:
   hashes, and the manifest is compared with those digests again just before
   the entry is written.
 - the check could not be evaluated: a malformed export, one it cannot read,
-  an invalid flag (`--baud nan`) or any other error the verb reports instead
-  of a verdict.
+  an invalid flag (`--baud nan`, `--signal` without `--profile`) or any other
+  error the verb reports instead of a verdict.
 - the result cannot be written (a read-only `run.json` or directory, a full
   disk). `run.json` is replaced in one rename, so a failed write leaves the
   previous manifest whole, and the exit status is 2 whether the check passed
   or failed, because neither verdict was kept.
 - another check recording into the same run holds its lock for more than 10
   seconds (see below).
+
+`slt timing` gives exit 2 for an export it cannot read under `--profile` or
+`--signal` as well, without recording anything. Only `slt timing FILE` with
+none of those flags still reports an unreadable file as exit 1, the status of
+a missed bound; do not read a 1 from that form as a measured violation.
 
 Entries are only appended. Earlier entries and every other field stay as the
 run wrote them, and `schema_version` stays 1.
@@ -367,7 +390,7 @@ RPCs also have deadlines. Ctrl-C cancels the wait and attempts cleanup.
 `capture_started_at` records the host start acknowledgement, not the sampled
 trigger timestamp. `status: "complete"` means acquisition/export completed,
 not that protocol contents passed an assertion; that verdict is a `checks`
-entry added by a stage check run with `--record`.
+entry added by a check run with `--record`.
 
 Prehistory is requested using Saleae's total-window trimming; it is not a
 guarantee of that many seconds before an early trigger. The capture buffer is
@@ -408,6 +431,13 @@ and an empty distribution violates **either** bound because nothing was
 measured. With no bound given the output and exit status are unchanged.
 Bounds that no capture could satisfy -- not finite, negative, or a minimum
 above its own maximum -- exit 2 before any file is read.
+
+With `--profile` and `--signal NAME[,NAME...]` the positional argument is the
+run directory instead, each name is resolved through the profile's `[signals]`,
+and each row of the report carries its `signal` name. A name the profile does
+not have exits 2, as does either flag without the other. `--record` keeps the
+verdict of a bounded check in `run.json` under the signal names, or under each
+file's stem when no profile is given ([Recording check results](#recording-check-results)).
 
 ## Profile format
 

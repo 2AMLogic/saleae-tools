@@ -266,6 +266,15 @@ def pin_through_channels(profile: Profile) -> tuple[int, int, int, int, int | No
     )
 
 
+def signal_channels(profile: Profile, names: list[str]) -> list[int]:
+    """The channels of the named ``[signals]`` entries, in the order given.
+
+    Unlike the fixed sets above, ``slt timing --signal`` names the signals
+    it measures on the command line.
+    """
+    return [_signal_channel(profile, name) for name in names]
+
+
 @dataclass
 class UartOptions:
     """What an ``Async Serial`` analyzer says about decoding; None: it does not say."""
