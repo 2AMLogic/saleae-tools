@@ -399,6 +399,12 @@ def cmd_uart(args: argparse.Namespace) -> int:
             math.isfinite(args.baud_tolerance) and args.baud_tolerance > 0
         ):
             raise ValueError("--baud-tolerance must be a positive finite relative error")
+        if args.max_frame_drift is not None and not (
+            math.isfinite(args.max_frame_drift) and 0 < args.max_frame_drift <= 0.5
+        ):
+            raise ValueError(
+                "--max-frame-drift must be a finite number of bits above 0 and at most 0.5"
+            )
         recorder = _recorder(args, "uart", {"input": Path(path)})
         result = decode(
             _load(recorder, "input", path),
@@ -418,11 +424,12 @@ def cmd_uart(args: argparse.Namespace) -> int:
     # A fraction of a measured bit period; 0.5 is where the last sampled bit
     # leaves its real bit and decoding starts to fail.
     frame_drifts = [
-        (n_bits - 0.5) * abs((1.0 / f.bit_time_s) / args.baud - 1.0)
+        ((n_bits - 0.5) * abs((1.0 / f.bit_time_s) / args.baud - 1.0), f.time_s)
         for f in frames
         if f.bit_time_s is not None
     ]
-    worst_drift = max(frame_drifts) if frame_drifts else None
+    worst = max(frame_drifts, key=lambda item: item[0], default=None)
+    worst_drift = None if worst is None else worst[0]
     report: dict[str, object] = {
         "path": path,
         "baud": args.baud,
@@ -430,6 +437,7 @@ def cmd_uart(args: argparse.Namespace) -> int:
         "measured_baud": measured_baud,
         "baud_error": baud_error,
         "worst_drift_bits": worst_drift,
+        "worst_drift_time_s": None if worst is None else worst[1],
         "frames_excluded": result.frames_excluded,
         "frame_count": len(frames),
         "framing_errors": framing,
@@ -442,6 +450,8 @@ def cmd_uart(args: argparse.Namespace) -> int:
     match: Match | None = None
     if args.baud_tolerance is not None:
         ok = ok and baud_error is not None and abs(baud_error) <= args.baud_tolerance
+    if args.max_frame_drift is not None:
+        ok = ok and worst_drift is not None and worst_drift <= args.max_frame_drift
     if expected is not None:
         match = match_expected([f.byte for f in frames], expected)
         report["expect"] = asdict(match)
@@ -469,6 +479,7 @@ def cmd_uart(args: argparse.Namespace) -> int:
             "parity": args.parity,
             "stop_bits": args.stop_bits,
             "baud_tolerance": args.baud_tolerance,
+            "max_frame_drift": args.max_frame_drift,
             "expect": expected,
         },
     )
@@ -954,6 +965,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         metavar="ERR",
         help="exit 1 when |measured baud error| exceeds this relative tolerance (e.g. 0.02)",
+    )
+    s.add_argument(
+        "--max-frame-drift",
+        type=float,
+        metavar="BITS",
+        help="exit 1 when the worst single frame's sampling drift exceeds this many bits "
+        "(at most 0.5, where decoding breaks); a capture with no measurable frame fails",
     )
     s.add_argument(
         "--profile",

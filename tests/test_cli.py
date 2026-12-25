@@ -424,9 +424,80 @@ def test_uart_drift_mixed_rate_frames(tmp_path, capsys):
     assert rep["baud_error"] == pytest.approx(0, abs=1e-9)
     assert rep["worst_drift_bits"] == pytest.approx(9.5 * (1 / 0.97 - 1), abs=1e-6)
     assert rep["worst_drift_bits"] == pytest.approx(0.294, abs=5e-4)
+    assert rep["worst_drift_time_s"] == rep["frames"][0]["time_s"]
     assert main(["uart", str(p), "--baud", "115200"]) == 0
     assert "worst drift 0.294 bits" in capsys.readouterr().out
     assert main(["uart", str(p), "--baud", "115200", "--baud-tolerance", "0.02"]) == 0
+    # The pooled error cancels; the worst frame alone fails the drift limit.
+    assert main(["uart", str(p), "--baud", "115200", "--max-frame-drift", "0.2"]) == 1
+    assert main(["uart", str(p), "--baud", "115200", "--max-frame-drift", "0.4"]) == 0
+
+
+@pytest.mark.parametrize(("scale", "drift"), [(1.046, 0.418), (0.955, 0.448)])
+def test_uart_max_frame_drift_sees_a_zero_frame_the_fit_used_to_drop(
+    tmp_path, capsys, scale, drift
+):
+    from test_uart import _stream
+
+    p = tmp_path / "digital_zero.bin"
+    be.write_digital(
+        p, be.DigitalExport(1, [_stream([(0x55, 1.0), (0x00, scale), (0x55, 1.0)], 115200)])
+    )
+    assert main(["uart", str(p), "--baud", "115200", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["frames_excluded"] == 0
+    assert rep["worst_drift_bits"] == pytest.approx(drift, abs=5e-4)
+    assert rep["worst_drift_time_s"] == rep["frames"][1]["time_s"]
+    assert main(["uart", str(p), "--baud", "115200", "--max-frame-drift", "0.2"]) == 1
+
+
+def test_uart_max_frame_drift_unequal_frames_report_the_worst_time(tmp_path, capsys):
+    from test_uart import _stream
+
+    p = tmp_path / "digital_worst.bin"
+    stream = [(0x55, 1.0), (0x00, 1.0), (0x55, 0.97), (0xFF, 1.0), (0x55, 1.0), (0x00, 1.0)]
+    be.write_digital(p, be.DigitalExport(1, [_stream(stream, 115200)]))
+    assert main(["uart", str(p), "--baud", "115200", "--max-frame-drift", "0.2", "--json"]) == 1
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["frame_count"] == 6 and rep["frames_excluded"] == 1
+    assert rep["worst_drift_bits"] == pytest.approx(0.294, abs=5e-4)
+    # The third frame, after two on-rate frames of ten bits each and a two-bit lead-in.
+    assert rep["worst_drift_time_s"] == pytest.approx(22 / 115200)
+    assert rep["worst_drift_time_s"] == rep["frames"][2]["time_s"]
+
+
+def test_uart_max_frame_drift_unmeasurable_frames(tmp_path, capsys):
+    from test_uart import _stream
+
+    on = tmp_path / "digital_on.bin"
+    be.write_digital(
+        on, be.DigitalExport(1, [_stream([(0x55, 1.0), (0x00, 1.0), (0xFF, 1.0)], 115200)])
+    )
+    assert main(["uart", str(on), "--baud", "115200", "--max-frame-drift", "0.2", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["frames_excluded"] == 1 and rep["worst_drift_bits"] == pytest.approx(0, abs=1e-9)
+    assert rep["worst_drift_time_s"] == rep["frames"][0]["time_s"]
+
+    # Only frames without a measurable bit time: nothing to compare, so the check fails.
+    ff = _uart_file(tmp_path, [0xFF] * 6)
+    assert main(["uart", ff, "--baud", "115200", "--max-frame-drift", "0.2"]) == 1
+    capsys.readouterr()  # the text summary that run printed
+    assert main(["uart", ff, "--baud", "115200", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["worst_drift_bits"] is None and rep["worst_drift_time_s"] is None
+
+
+def test_uart_max_frame_drift_must_be_within_zero_and_half_a_bit(tmp_path, capsys):
+    on = _uart_file(tmp_path, [0x55, 0x00, 0xFF])
+    assert main(["uart", on, "--baud", "115200", "--max-frame-drift", "0.5"]) == 0
+    missing = str(tmp_path / "missing.bin")
+    for bad in ("0", "-0.1", "nan", "inf", "0.6"):
+        assert main(["uart", on, "--baud", "115200", "--max-frame-drift", bad]) == 2
+        assert "max-frame-drift" in capsys.readouterr().err
+        # Refused before an export is read: not the missing file is reported.
+        assert main(["uart", missing, "--baud", "115200", "--max-frame-drift", bad, "--json"]) == 2
+        captured = capsys.readouterr()
+        assert "max-frame-drift" in captured.err and captured.out == ""
 
 
 def test_uart_bad_expect_and_no_expect(tmp_path, capsys):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -186,10 +186,19 @@ def _transaction(
     msb_first: bool,
     cs_edge: bool,
 ) -> Transaction:
-    edges: list[tuple[float, int]] = []  # (time, level after the edge), ascending
-    for k, t in enumerate(ck.transitions):
-        if start < t < stop:
-            edges.append((t, ck.initial_state ^ ((k + 1) & 1)))
+    """Sample and time the clock edges strictly between ``start`` and ``stop``.
+
+    The clock's edges are ascending, so the ones inside the transaction are a
+    contiguous run of indices, found by binary search. An edge level with a CS
+    edge is neither sampled nor timed. The polarity of an edge stays tied to its
+    index in the chunk, so edges outside every transaction still count towards
+    parity.
+    """
+    ts = ck.transitions
+    edges = [  # (time, level after the edge), ascending
+        (ts[k], ck.initial_state ^ ((k + 1) & 1))
+        for k in range(bisect_right(ts, start), bisect_left(ts, stop))
+    ]
     timing = _minima()
     for (t0, level), (t1, _) in pairwise(edges):
         timing["sclk_high" if level else "sclk_low"].add(t1 - t0, t0)
@@ -201,6 +210,7 @@ def _transaction(
     miso_bits: list[int] = []
     for t, level in edges:
         if level != sample_level:
+            continue
             continue
         mosi_bits.append(cm.level_at(t))
         _setup_hold(timing, "mosi", cm, t, start, stop)

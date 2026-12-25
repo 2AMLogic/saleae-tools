@@ -152,8 +152,10 @@ uv run slt syncserial captures/loader-001 --channels 12,11,10 --expect a5a5,1234
 # Stage 3: decode bytes and assert the repeating pattern (exit 1 on mismatch or frame errors):
 uv run slt uart captures/uart-001/digital_6.bin --baud 115200 --expect 55,00,ff
 
-# Stage 3, continued: read the measured baud and drift back, failing past a tolerance:
+# Stage 3, continued: read the measured baud and drift back, failing past a tolerance
+# (the pooled baud error; --max-frame-drift 0.2 instead fails on the worst single frame):
 uv run slt uart captures/uart-001/digital_6.bin --baud 115200 --baud-tolerance 0.02
+uv run slt uart captures/uart-001/digital_6.bin --baud 115200 --max-frame-drift 0.2
 
 # Stage 4: decode SPI words from the exports and assert MOSI (and optionally --expect-miso); exit 1 on mismatch, truncation or leftover bits:
 uv run slt spi captures/spi-001 --channels 0,1,2,3 --mode 0 --expect 9f,00,00
@@ -236,6 +238,7 @@ Each entry of `checks` holds the settings the check applied and its outcome:
     "parity": "none",
     "stop_bits": 1,
     "baud_tolerance": null,
+    "max_frame_drift": null,
     "expect": [85, 0, 255]
   }
 }
@@ -245,8 +248,9 @@ Each entry of `checks` holds the settings the check applied and its outcome:
 with exit 1. A failed assertion is recorded exactly like a passing one.
 `settings` are the effective values after the profile and the flags were
 combined; expected words are integers, as in the `--json` reports, and an
-assertion that was not given is `null`. With no expectation and no tolerance,
-`passed` says only that the verb's own built-in conditions held, and those
+assertion that was not given is `null`. With no expectation, tolerance, drift
+limit or timing limit, `passed` says only that the verb's own built-in conditions
+held, and those
 differ by verb ([What a recorded pass rules out](#what-a-recorded-pass-rules-out)).
 `profile` is the `--profile` path as typed, or `null`.
 
@@ -254,30 +258,31 @@ differ by verb ([What a recorded pass rules out](#what-a-recorded-pass-rules-out
 |---|---|---|
 | `pin-through` | `clk`, `input`, `output`, `reset`, and `enable` when read | `edge`, `latency`, `reset_active_high`, `reset_level`, `enable_active_high` (`null` without an enable) |
 | `syncserial` | `clk`, `data`, `enable` | `bits`, `lsb_first`, `edge`, `enable_active_high`, `expect` |
-| `uart` | `input` | `baud`, `parity`, `stop_bits`, `baud_tolerance`, `expect` |
+| `uart` | `input` | `baud`, `parity`, `stop_bits`, `baud_tolerance`, `max_frame_drift`, `expect` |
 | `spi` | `sclk`, `mosi`, `miso` when read, `cs_n` | `mode`, `bits`, `lsb_first`, `cs_active_low`, `expect`, `expect_miso`, `min_sclk_high`, `min_sclk_low`, `min_cs_lead`, `min_cs_lag`, `min_mosi_setup`, `min_mosi_hold`, `min_miso_setup`, `min_miso_hold` |
 | `i2c` | `scl`, `sda` | `expect` with `address`, `read` and `data` |
 
 ### What a recorded pass rules out
 
 `passed: true` means every condition below held for the exports, plus whatever
-was asserted with `--expect`, `--expect-miso` or `--baud-tolerance`. The
-built-in conditions are not the same for every verb. In particular, only
-`uart` lets a truncated frame through:
+was asserted with `--expect`, `--expect-miso`, `--baud-tolerance`,
+`--max-frame-drift` or a `--min-<interval>` limit. The built-in conditions are not the same for every verb.
+In particular, only `uart` lets a truncated frame through:
 
 | Verb | Fails `passed` without any expectation | Does not fail it |
 |---|---|---|
-| `uart` | a frame with a framing error or a parity error | a frame cut off by the end of the capture (counted as truncated and not decoded, so a capture holding only one prints `0 frames` and `1 truncated` and still passes); a baud rate that differs from `--baud` (only `--baud-tolerance` checks it); frames excluded from the baud measurement; a capture with no frames |
+| `uart` | a frame with a framing error or a parity error | a frame cut off by the end of the capture (counted as truncated and not decoded, so a capture holding only one prints `0 frames` and `1 truncated` and still passes; `--max-frame-drift` does not check it either); a baud rate that differs from `--baud` (only `--baud-tolerance` checks it, pooled over all frames, and `--max-frame-drift` the worst single measured frame); a frame excluded from the baud measurement for want of an edge baseline, such as `ff` (`--max-frame-drift` skips it too, and fails only when no frame at all is measurable); a capture with no frames |
 | `spi` | a transaction cut off by the end of the capture; leftover bits that fill no word; with a `--min-<interval>` limit given, a transaction whose shortest interval is below it or that never shows that interval, and a capture with no transactions | wrong or missing words (`--expect`, `--expect-miso`); a capture with no transactions when no timing limit is given; any interval no limit was given for |
 | `syncserial` | an interval cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`); a capture with no intervals |
 | `i2c` | a transaction cut off by the end of the capture; an unexpected NACK (an address NACK, or a data NACK on a write) | a wrong or missing transaction (`--expect`); a capture with no transactions |
 | `pin-through` | an output that differs from the level reset forces or from the input `--latency` edges earlier; no checked clock edge at all | nothing further: the check is its own assertion |
 
-So a `uart` entry with `"expect": null` and `"baud_tolerance": null` says
-only that the frames it could decode had valid framing and parity. Give
-`--expect`, and `--baud-tolerance` where the rate matters, when the recorded
-verdict has to say more. The `settings` of each entry show which assertions
-were made.
+So a `uart` entry with `"expect": null`, `"baud_tolerance": null` and
+`"max_frame_drift": null` says only that the frames it could decode had valid
+framing and parity. Give `--expect`, `--baud-tolerance` where the pooled rate
+matters and `--max-frame-drift` where a single frame's drift does, when the
+recorded verdict has to say more. The `settings` of each entry show which
+assertions were made.
 
 ### When nothing is recorded
 
@@ -403,8 +408,9 @@ levels and gaps between chunks are excluded. Rising/falling periods are
 calculated within chunks and can include idle time between transactions.
 Empty distributions have count 0 and null min/max/mean; they must not be
 interpreted as a passing timing check or a baud estimate — `slt uart --baud`
-is the verb that measures baud, from the edges inside decoded frames, and
-`--baud-tolerance` turns that drift figure into a failing check. That rule is
+is the verb that measures baud, from the edges inside decoded frames;
+`--baud-tolerance` turns the pooled baud error into a failing check and
+`--max-frame-drift` the sampling drift of the worst single frame. That rule is
 enforced, not just advised: `--min-high-pulse`, `--max-high-pulse` and their
 low-pulse, rising-period and falling-period counterparts (all in seconds) add
 a `violations` list to each file's JSON and exit 1 when any bound is missed,

@@ -125,11 +125,31 @@ def test_record_keeps_a_pass_and_a_fail_beside_the_artifact_hashes(completed_run
             "parity": "none",
             "stop_bits": 1,
             "baud_tolerance": None,
+            "max_frame_drift": None,
             "expect": expect,
         }
         assert record["saleae_tools_version"] == __version__
         assert datetime.fromisoformat(record["recorded_at"]).tzinfo is not None
     assert passed != failed
+
+
+def test_record_keeps_the_frame_drift_limit_with_its_verdict(completed_run, capsys):
+    # One frame 3% fast and one 3% slow: the pooled baud error cancels, the worst frame does not.
+    export = be.DigitalExport(
+        1, [_chunk([0x55], 115200, scale=0.97), _chunk([0x55], 115200, scale=1.03, start=1.0)]
+    )
+    run = completed_run(UART, uart_tx=export)
+    base = ["uart", str(run), *UART_ARGS, "--record"]
+    assert main([*base, "--max-frame-drift", "0.2", "--baud-tolerance", "0.02"]) == 1
+    assert "recorded uart check (failed)" in capsys.readouterr().err
+    assert main([*base, "--max-frame-drift", "0.4"]) == 0
+    assert "recorded uart check (passed)" in capsys.readouterr().err
+    failed, passed = _manifest(run)["checks"]
+    for record in (failed, passed):
+        assert record["settings"]["max_frame_drift"] == (0.2 if record is failed else 0.4)
+        assert record["passed"] is (record is passed)
+    assert failed["settings"]["baud_tolerance"] == 0.02
+    assert passed["settings"]["baud_tolerance"] is None
 
 
 # One passing and one failing invocation of each stage check, on a run built from its example profile.
@@ -140,7 +160,7 @@ STAGE_CHECKS = pytest.mark.parametrize(
             "uart",
             "icepi-uart.toml",
             lambda factory, toml: _uart_run(factory),
-            ["--analyzer", "uart_tx", "--baud-tolerance", "0.02"],
+            ["--analyzer", "uart_tx", "--baud-tolerance", "0.02", "--max-frame-drift", "0.2"],
             ["--analyzer", "uart_tx", "--expect", "41"],
             {"input": 6},
             {
@@ -148,6 +168,7 @@ STAGE_CHECKS = pytest.mark.parametrize(
                 "parity": "none",
                 "stop_bits": 1,
                 "baud_tolerance": 0.02,
+                "max_frame_drift": 0.2,
                 "expect": None,
             },
         ),

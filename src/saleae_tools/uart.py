@@ -40,12 +40,12 @@ def decode(
     A frame whose last sampled bit lies past ``chunk.end_time`` is dropped and
     counted in ``truncated`` instead of being decoded from missing data.
 
-    Each frame's own intra-frame edges (boundaries ``1 .. n_bits - 1`` within
-    0.4 bit of the nominal grid) are least-squares-fit through the origin
-    for a bit time, pooled across frames into ``bit_time_s``. Frames whose
-    furthest edge sits at boundary ``k_max < 2`` — too short a baseline, e.g.
-    ``0xff`` — are excluded and counted; sampling itself stays on the nominal
-    grid, which is what makes the reported drift meaningful.
+    Each frame's own edges are attributed to their nearest nominal boundary
+    and those at boundaries ``1 .. n_bits - 1`` are least-squares-fit through
+    the origin for a bit time, pooled across frames into ``bit_time_s``.
+    Frames whose furthest edge sits at boundary ``k_max < 2`` — too short a
+    baseline, e.g. ``0xff`` — are excluded and counted; sampling itself stays
+    on the nominal grid, which is what makes the reported drift meaningful.
     """
     if not math.isfinite(baud) or baud <= 0:
         raise ValueError(f"baud must be a positive finite number of bits/s, not {baud}")
@@ -80,16 +80,19 @@ def decode(
                 parity_error = (ones % 2 == 1) if parity == "even" else (ones % 2 == 0)
             framing_error = any(b != idle for b in sample[1 + bits + n_parity :])
             # Fit the bit time to this frame's own edges: k = round(dt / bit_s)
-            # on the nominal grid, kept when 1 <= k <= n_bits - 1 and within
-            # 0.4 bits of boundary k. The window stops at n_bits - 1 so an ff
-            # frame never folds in the next frame's start bit.
+            # is the nearest nominal boundary, kept when 1 <= k <= n_bits - 1.
+            # A frame that still decodes has every edge within half a bit of
+            # its own boundary (the last sample leaves its bit at 0.5), and the
+            # next frame's start bit rounds to n_bits - 1 only once that has
+            # happened, so this keeps each edge of a decodable frame, including
+            # the single one of 0x00.
             sum_kdt = 0.0
             sum_kk = 0.0
             k_max = 0
             for t in ts[i + 1 : bisect_left(ts, t0 + n_bits * bit_s)]:
                 dt = t - t0
                 k = round(dt / bit_s)
-                if 1 <= k <= n_bits - 1 and abs(dt - k * bit_s) < 0.4 * bit_s:
+                if 1 <= k <= n_bits - 1:
                     sum_kdt += k * dt
                     sum_kk += k * k
                     k_max = k
