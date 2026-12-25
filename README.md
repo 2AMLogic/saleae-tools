@@ -44,13 +44,13 @@ this package's Ruff checks.
 | `saleae_tools.vcd` | stdlib | `digital_*.bin` to one VCD for GTKWave / Surfer. Gaps between chunks render as `x`. |
 | `saleae_tools.automation` | `logic2-automation` (extra) | Connect or launch, list devices, timed/edge-triggered capture, binary export. |
 | `saleae_tools.profile` / `session` | stdlib / automation extra for live runs | TOML signal maps and analyzer settings, resolved for capture and for the offline decoders' `--profile`; capture/export bundles with run metadata and artifact hashes. |
-| `saleae_tools.timing` | stdlib | Complete pulse widths and like-edge periods, excluding chunk gaps and partial boundary pulses. Optional min/max bounds turn a measurement into a pass/fail check. |
+| `saleae_tools.timing` | stdlib | Complete pulse widths and like-edge periods, excluding chunk gaps and partial boundary pulses. Optional min/max bounds turn a measurement into a pass/fail check; `--profile` with `--signal` measures named signals of a run directory, and `--record` keeps a bounded check's verdict. |
 | `saleae_tools.uart` | stdlib | Offline UART frame decoder (parity, stop bits, framing errors) and repeating-pattern check; measures bit time, baud error and worst per-frame drift (in bits, where 0.5 is the mis-decode threshold) from intra-frame edges, excluding frames with too short an edge baseline; chunk-cut frames are counted as truncated. |
 | `saleae_tools.spi` | stdlib | Offline SPI decoder (modes 0-3, word size, bit order) over `digital_N.bin` exports; reports MOSI/MISO words per CS transaction and counts truncated transactions and leftover bits. Each transaction also carries its shortest SCLK high and low time, CS lead and lag, and MOSI/MISO setup and hold; `--min-<interval>` limits in seconds make them a per-transaction check. Synthetic-tested only; no iCEPi SPI capture has been verified. |
 | `saleae_tools.syncserial` | stdlib | Offline decoder for the program loader's custom synchronous serial interface (bring-up stage 2), which has no stock Logic 2 analyzer. A thin adapter over `saleae_tools.spi`: a required enable line gates each interval of fixed-width words, sampled on a selectable clock edge. Synthetic-tested only; no iCEPi loader capture has been verified. |
 | `saleae_tools.i2c` | stdlib | Offline I2C decoder (START / repeated START / STOP, 7-bit address, ACK/NACK per byte) over `digital_N.bin` exports; `--expect ADDR:w|r:BYTES` asserts one transaction, and a controller-NACKed final read byte is not a failure. Synthetic-tested only; no iCEPi I²C capture has been verified. |
 | `saleae_tools.pinthrough` | stdlib | Offline check for the bring-up stage 1 pin-through stub: over `clk`, `ui_in_0`, `uo_out_0`, `rst_n` and optional `ena` exports it verifies that reset forces the output level and that the output tracks the input by `--latency` clock edges, and exits 1 on a mismatch or a capture with no checked clock edge. Synthetic-tested only; no iCEPi pin-through capture has been verified. |
-| `saleae_tools.manifest` | stdlib | Appends a stage check's inputs, effective settings and pass/fail to the `checks` list of a completed run's `run.json` (`--record`), hashing the bytes each check decodes and comparing them with the manifest's SHA-256, then replacing the file in one rename under a lock that keeps concurrent checks' entries. |
+| `saleae_tools.manifest` | stdlib | Appends a check's inputs, effective settings and pass/fail to the `checks` list of a completed run's `run.json` (`--record`), hashing the bytes each check decodes and comparing them with the manifest's SHA-256, then replacing the file in one rename under a lock that keeps concurrent checks' entries. |
 | `saleae_tools.mcp` | stdlib | Enumerates the tools on Logic 2's built-in MCP server, since Saleae does not publish the list. |
 | `slt` CLI | | `info`, `dump`, `vcd`, `timing`, `uart`, `spi`, `syncserial`, `i2c`, `pin-through`, `devices`, `capture`, `export`, `mcp-tools`. |
 | [`docs/survey.md`](docs/survey.md) | | The open source landscape as of 2026-09-21, with the reasoning behind the choices above. |
@@ -87,6 +87,9 @@ slt timing captures/uart-001/digital_6.bin
 
 # Bound a measurement so it can fail a run (exit 1 on a violation, including an empty distribution)
 slt timing captures/uart-001/digital_6.bin --min-high-pulse 8e-6 --max-rising-period 9e-6
+
+# The same bound by signal name, through the profile that captured the run; --record keeps the verdict in run.json
+slt timing captures/uart-001 --profile examples/icepi-uart.toml --signal uart_tx --min-high-pulse 8e-6 --record
 
 # Decode UART bytes and assert a repeating pattern (exit 1 on mismatch/errors)
 slt uart captures/uart-001/digital_6.bin --baud 115200 --expect 55,00,ff
@@ -150,10 +153,11 @@ revision, test case and wiring in `run.json`; `--json` prints that manifest.
 PyPI client uses the running GUI automation server.
 
 `status: "complete"` in `run.json` only says the exports were written. Add
-`--record` to `slt pin-through`, `syncserial`, `uart`, `spi` or `i2c` to append
-that check's verb, input files, effective settings (expected words, tolerance,
-SPI timing limits) and `passed` to the manifest's `checks` list, next to the
-artifact hashes.
+`--record` to `slt pin-through`, `syncserial`, `uart`, `spi`, `i2c`, or to
+`slt timing` with at least one bound, to append that check's verb, input
+files, effective settings (expected words, tolerance, SPI timing limits, or
+the `timing` bounds given) and `passed` to the manifest's `checks` list, next
+to the artifact hashes.
 `passed` is the same verdict as the exit status, so an exit-1 mismatch is kept
 as `"passed": false`. Nothing is recorded, and the command exits 2, when the
 run is not `complete`, an export no longer matches its recorded SHA-256, the
@@ -174,7 +178,10 @@ with other settings than Logic 2 used; so does `--profile` together with
 `--channels` or a list of channel files. `slt syncserial` and `slt pin-through`
 have no analyzer to read; they take their channels straight from `[signals]`
 (`clk`, `serial_data`, `mode` for the loader; `clk`, `ui_in_0`, `uo_out_0`,
-`rst_n` and, when present, `ena` for the pin-through). `slt pin-through` reads
+`rst_n` and, when present, `ena` for the pin-through). `slt timing` has no
+analyzer either, so it takes the run directory with `--profile` and names the
+signals to measure with `--signal NAME[,NAME...]`; each row then carries its
+`signal` name. `slt pin-through` reads
 each edge's output just before the next active edge, so a positive clock-to-out
 delay and a same-timestamp synthetic export check the same; its input, reset and
 enable are read just before each edge. Tracking skips disabled edges and

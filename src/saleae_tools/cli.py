@@ -32,6 +32,7 @@ from saleae_tools.profile import (
     parse_channels,
     pin_through_channels,
     select_analyzer,
+    signal_channels,
     spi_channels,
     spi_options,
     uart_channel,
@@ -47,6 +48,7 @@ RECORD_HELP = (
     "append this check's inputs, settings and pass/fail to the run.json beside the exports; "
     "the run must be complete and the exports unchanged since it hashed them"
 )
+TIMING_RECORD_HELP = RECORD_HELP + "; needs at least one bound, or there is no verdict to keep"
 
 
 def _print_match(label: str, m: Match, noun: str) -> None:
@@ -183,6 +185,33 @@ def _parse_hex_words(text: str | None, flag: str, bits: int = 8) -> list[int] | 
     if not vals or not all(0 <= v < (1 << bits) for v in vals):
         raise ValueError(f"{flag} words must be hex values that fit in --bits")
     return vals
+
+
+def _timing_inputs(args: argparse.Namespace) -> list[tuple[str, Path]]:
+    """(role, export) for each file ``slt timing`` measures, in report order.
+
+    Under ``--profile`` the positional is a run directory and each role is a
+    ``--signal`` name, resolved through the profile's ``[signals]``; the two
+    flags go together. Otherwise each role is the file's stem, so two files
+    that share a stem are refused: the recorder would keep only the last.
+    """
+    if args.signal is not None and args.profile is None:
+        raise ValueError("--signal names a --profile's signals; give --profile")
+    if args.profile is not None and args.signal is None:
+        raise ValueError("--profile needs --signal: the signals to measure, e.g. uart_tx,uart_rx")
+    if args.profile is None:
+        inputs = [(Path(p).stem, Path(p)) for p in args.files]
+        if len({role for role, _ in inputs}) != len(inputs):
+            raise ValueError("--record keeps each export under its file stem; give distinct stems")
+        return inputs
+    run, profile = _run_dir(args), _decode_profile(args)
+    names = [name.strip() for name in args.signal.split(",")]
+    if "" in names:
+        raise ValueError("--signal must be comma-separated signal names, e.g. uart_tx,uart_rx")
+    if len(set(names)) != len(names):
+        raise ValueError("--signal names must not repeat")
+    channels = signal_channels(profile, names)
+    return [(n, run / f"digital_{c}.bin") for n, c in zip(names, channels, strict=True)]
 
 
 def _recorder(
@@ -358,14 +387,38 @@ def cmd_timing(args: argparse.Namespace) -> int:
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    rows: list[dict[str, object]] = [{"path": p, **measure(read_digital(p))} for p in args.files]
+    recorder: Recorder | None = None
+    rows: list[dict[str, object]]
+    # Under --record, --profile or --signal an export that cannot be read, or a
+    # flag that does not fit, is exit 2, so that exit 1 means a measured miss.
+    # Plain, a read error is left to main (exit 1), as it always was.
+    if args.record or args.profile is not None or args.signal is not None:
+        try:
+            if args.record and not bounds:
+                raise ValueError("--record needs a bound: without one there is no verdict to keep")
+            inputs = _timing_inputs(args)
+            recorder = _recorder(args, "timing", dict(inputs))
+            rows = [
+                {
+                    "path": str(path),
+                    **({"signal": role} if args.profile is not None else {}),
+                    **measure(_load(recorder, role, path)),
+                }
+                for role, path in inputs
+            ]
+        except (ValueError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+    else:
+        rows = [{"path": p, **measure(read_digital(p))} for p in args.files]
     ok = True
     if bounds:
         for row in rows:
             row["violations"] = violations = check_bounds(row, bounds)
             ok = ok and not violations
     _emit_json(rows)
-    return 0 if ok else 1
+    settings: dict[str, object] = dict(bounds)
+    return _conclude(recorder, ok, settings)
 
 
 def cmd_uart(args: argparse.Namespace) -> int:
@@ -937,7 +990,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser(
         "timing", help="JSON pulse/period measurements from digital exports (offline)"
     )
-    s.add_argument("files", nargs="+")
+    s.add_argument(
+        "files", nargs="+", help="digital export files, or one run directory with --profile"
+    )
     from saleae_tools.timing import BOUNDED
 
     for key in BOUNDED:
@@ -948,6 +1003,15 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument(
             f"--max-{flag}", type=float, metavar="S", help=f"longest allowed {label}, in seconds"
         )
+    s.add_argument(
+        "--profile",
+        help="TOML bench profile: take the exports from its [signals], named with --signal",
+    )
+    s.add_argument(
+        "--signal",
+        help="comma-separated signal names in the --profile to measure, e.g. uart_tx,uart_rx",
+    )
+    s.add_argument("--record", action="store_true", help=TIMING_RECORD_HELP)
     s.set_defaults(fn=cmd_timing)
 
     s = sub.add_parser("uart", help="decode UART bytes from a digital export (offline)")
