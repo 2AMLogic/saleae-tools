@@ -165,8 +165,6 @@ def capture_timed(
     sample_rate: int,
     duration_s: float,
     threshold_v: float = 3.3,
-    analog_channels: Sequence[int] = (),
-    analog_sample_rate: int | None = None,
 ) -> Any:
     """Run a timed capture and return the finished ``Capture``.
 
@@ -178,8 +176,6 @@ def capture_timed(
         enabled_digital_channels=list(digital_channels),
         digital_sample_rate=sample_rate,
         digital_threshold_volts=threshold_v,
-        enabled_analog_channels=list(analog_channels),
-        analog_sample_rate=analog_sample_rate,
     )
     cap_cfg = automation.CaptureConfiguration(
         capture_mode=automation.TimedCaptureMode(duration_seconds=duration_s)
