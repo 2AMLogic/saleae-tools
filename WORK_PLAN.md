@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T08:15:35Z (snapshot; compare against live labels)_
+_Generated: 2026-12-26T15:55:00Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -66,7 +66,6 @@ _None._
 ## Proposed (Architect / Hermit)
 
 - **#126**: Remove uncalled options in automation.py: analog capture parameters and the GUI-launch branch *(hermit)* *(held)*
-- **#128**: Derive the recorded slt spi timing limits from INTERVALS instead of listing all eight by hand *(hermit)*
 
 ## Epics
 
@@ -85,6 +84,6 @@ _None._
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 0 |
-| Architect / Hermit proposals | 2 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
