@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.184",
-  "loom_commit": "d759acccbdebca9bd104f922ae131cd5ab8a6949",
+  "loom_version": "0.20.186",
+  "loom_commit": "d419c21d04cd952c6e226c368319138c0657db32",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -879,5 +879,5 @@
     ".loom/scripts/tests/test-merge-pr-loom-pr-label-guard.sh"
   ],
   "requires_daemon": "0.20.178",
-  "last_resync": "2026-12-25"
+  "last_resync": "2026-12-26"
 }
