@@ -4,6 +4,12 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ## Entries
 
+### 2026-12-26
+
+- **PR #134**: refactor: remove unused analog capture parameters from capture_timed
+- **Issue #133** (closed): Remove the unused analog capture parameters from capture_timed
+- **Issue #126** (closed): Remove uncalled options in automation.py: analog capture parameters and the GUI-launch branch
+
 ### 2026-12-25
 
 - **PR #131**: refactor: derive recorded slt spi timing limits from INTERVALS
