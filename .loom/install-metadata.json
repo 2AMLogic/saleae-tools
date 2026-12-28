@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.196",
-  "loom_commit": "4cc1e3610a1b199ec1a01d97df1ab1bcb5782350",
+  "loom_version": "0.20.199",
+  "loom_commit": "56392910a1779be8c439bbf777d414e9805ac046",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -878,7 +878,9 @@
     ".loom/docs/out-of-band-ac-gate.md",
     ".loom/docs/prompt-prefix-loading.md",
     ".loom/scripts/tests/test-forge-transient-classification.sh",
-    ".loom/scripts/tests/test-sweep-pr-mode.sh"
+    ".loom/scripts/tests/test-sweep-pr-mode.sh",
+    ".agents/skills/loom-doctor/references/resync-pr-upstream-defects-part2.md",
+    ".agents/skills/loom-judge/references/resync-pr-upstream-defects-part2.md"
   ],
   "requires_daemon": "0.20.189",
   "last_resync": "2026-12-28"
