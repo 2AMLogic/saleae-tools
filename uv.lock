@@ -341,16 +341,19 @@ wheels = [
 
 [[package]]
 name = "logic2-automation"
-version = "1.0.11"
+version = "2.4.51"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "grpcio" },
     { name = "protobuf" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ee/6f/006179c1b9bd5b9e20dcd4c276446dd0327dde58921489fb544f097f50ff/logic2_automation-1.0.11.tar.gz", hash = "sha256:82d1509bee5b74f3fd612972d7a6c2baeb8e2176d026af650663b79de2c97c00", size = 36201947, upload-time = "2025-11-18T23:37:40.707Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f6/a1/eb0876d8fb16642e7e32e84170e7d35ad269b0359c8572249f796e55c5bb/logic2_automation-1.0.11-py3-none-any.whl", hash = "sha256:1abfa99c7c3949ef84f761dca1a4ed04d08dd05fc5217d76c75bdeb32d7ed2b0", size = 21234, upload-time = "2025-11-18T23:38:09.191Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/23/81fcf4058ac5c14704fd730133304142850ba26d2ba3c099e9ed24d08bfd/logic2_automation-2.4.51-py3-none-macosx_10_14_x86_64.whl", hash = "sha256:6a1fc7e3b025f03f3675711b0c03344f51d43b3a5c87211bcc0b1d31b50fa110", size = 66261567, upload-time = "2026-12-10T20:34:27.945Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/8c/5e494a4f3c9898320e861b8ca5a197c35264f900c8499b1aeec8202f25ec/logic2_automation-2.4.51-py3-none-macosx_11_0_arm64.whl", hash = "sha256:177db8939b2da4ab48ec52964bdd74e4f3f0a321f4fe384edcbbae1942fa7705", size = 60225708, upload-time = "2026-12-10T20:34:33.817Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/8c/34dff423e3505430c1b9d883be14f33513d40ddcdec6dcc52032f62b1a70/logic2_automation-2.4.51-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:c2e0d6de44520d804067b8369b7d156e38fbea0dfce139a78b14f25970d49d6b", size = 65444280, upload-time = "2026-12-10T20:34:39.695Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/31/b1b2efeca745a63a91618a58d9a253670b83989cbc92d361e292c5a9a8b0/logic2_automation-2.4.51-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:92f7986e20497bf9346a7721a3a2f840b2d43b1088d08362899690e3db275374", size = 68972878, upload-time = "2026-12-10T20:34:46.524Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/d0/379813a3588545ac0e88be751c7b0fa57fd66940d45956ba0af5a8925aa0/logic2_automation-2.4.51-py3-none-win_amd64.whl", hash = "sha256:2173c2e50d3b856e8d500fb0ebabd4ae94345f88d0fafc99738e75cadfa3848d", size = 78040966, upload-time = "2026-12-10T20:34:53.425Z" },
 ]
 
 [[package]]
