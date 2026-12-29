@@ -4,6 +4,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #139**: Add slt align: offline simulation-vs-capture comparison with a stdlib VCD reader
+- **Issue #138** (closed): Add offline simulation-vs-capture VCD alignment and comparison (slt align and stdlib VCD reader)
+
+### 2026-12-28
+
+- **PR #136**: build(deps): Bump ruff from 0.17.6 to 0.17.7 in the minor-patch group
+- **PR #137**: build(deps): Bump logic2-automation from 1.0.11 to 2.4.51
+
 ### 2026-12-26
 
 - **PR #134**: refactor: remove unused analog capture parameters from capture_timed
