@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from saleae_tools import __version__
+from saleae_tools.align import compare
 from saleae_tools.binexport import (
     AnalogExport,
     DigitalExport,
@@ -38,7 +41,8 @@ from saleae_tools.profile import (
     uart_channel,
     uart_options,
 )
-from saleae_tools.vcd import write_vcd
+from saleae_tools.vcd import export_trace, write_vcd
+from saleae_tools.vcdread import Selection, Trace, Vcd
 
 if TYPE_CHECKING:
     from saleae_tools.manifest import Recorder
@@ -909,6 +913,254 @@ def cmd_pin_through(args: argparse.Namespace) -> int:
     return _conclude(recorder, result.passed, {key: report[key] for key in settings})
 
 
+def _decimal(text: str) -> Decimal:
+    """A timing flag as written: a float would already have rounded it."""
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError(f"invalid number: {text!r}") from None
+
+
+def _seconds_fs(value: Decimal, flag: str, limit: bool = False) -> int:
+    """Seconds as a whole number of femtoseconds, computed exactly.
+
+    An inclusive upper ``limit`` rounds down, so it never admits more than asked.
+    Any other time bounds an interval, so one that is not whole is rejected.
+    """
+    if not value.is_finite() or (value and value.adjusted() > 9):
+        raise ValueError(f"{flag} must be a finite number of seconds, below 1e10")
+    with localcontext(prec=50):
+        floor = value.quantize(Decimal("1e-15"), rounding=ROUND_FLOOR)
+        if floor != value and not limit:
+            raise ValueError(f"{flag} must be a whole number of femtoseconds")
+        return int(floor.scaleb(15))
+
+
+def _name_pair(text: str, flag: str, required: bool) -> tuple[str, str]:
+    """``SIM=CAP``; where ``=CAP`` may be left out, the capture name is SIM."""
+    parts = text.split("=")
+    if len(parts) > 2 or "" in parts or (required and len(parts) != 2):
+        raise ValueError(f"{flag} takes SIM{'=CAP' if required else '[=CAP]'}, not {text!r}")
+    return parts[0], parts[-1]
+
+
+def _align_names(
+    args: argparse.Namespace, profile: Profile | None
+) -> tuple[list[tuple[str, str]], tuple[str, str]]:
+    """The (simulation, capture) name pairs to compare, and the anchor's pair."""
+    if args.map:
+        pairs = [_name_pair(text, "--map", required=True) for text in args.map]
+    elif profile is not None:
+        pairs = [(name, name) for name in profile.signal_names]
+    else:
+        raise ValueError("give --map SIM=CAP, or --profile to compare its signals by name")
+    return pairs, _name_pair(args.anchor, "--anchor", required=False)
+
+
+def _align_settings(args: argparse.Namespace) -> dict[str, int | None]:
+    """The timing flags in femtoseconds, after rejecting combinations that mean nothing."""
+    if args.occurrence < 1:
+        raise ValueError("--occurrence must be a positive number")
+    if args.clock is None:
+        if args.tolerance is None:
+            raise ValueError("without --clock, --tolerance is required")
+        if args.setup is not None or args.clock_edge is not None:
+            raise ValueError("--setup and --clock-edge need --clock")
+    elif args.tolerance is not None:
+        raise ValueError("--tolerance does not apply with --clock; use --setup")
+    times: dict[str, int | None] = {"after": _seconds_fs(args.after, "--after"), "window": None}
+    if args.window is not None:
+        times["window"] = window = _seconds_fs(args.window, "--window")
+        if window <= 0:
+            raise ValueError("--window must be positive")
+    for name in ("tolerance", "setup"):
+        value = getattr(args, name)
+        times[name] = None
+        if value is not None:
+            times[name] = _seconds_fs(value, f"--{name}", name == "tolerance")
+            if value < 0:
+                raise ValueError(f"--{name} must not be negative")
+    return times
+
+
+def _read_vcd(data: bytes, path: Path) -> Vcd:
+    try:
+        return Vcd(data.decode("utf-8"))
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
+
+
+def _vcd_trace(
+    vcd: Vcd, path: Path, names: Sequence[str], scope: str | None = None
+) -> tuple[list[Selection], Trace]:
+    """Resolve ``names`` in one VCD and read them; an error names the file."""
+    try:
+        selected = [vcd.select(name, scope) for name in names]
+        return selected, vcd.trace(selected)
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
+
+
+def _capture_vcd(
+    args: argparse.Namespace, names: Sequence[str]
+) -> tuple[list[str], Trace, Recorder | None]:
+    """The named signals of a capture VCD, and their declared paths."""
+    path = Path(args.capture)
+    recorder = _recorder(args, "align", {"capture": path})
+    data = path.read_bytes() if recorder is None else recorder.read_bytes("capture")
+    selected, trace = _vcd_trace(_read_vcd(data, path), path, names)
+    return [s.name for s in selected], trace, recorder
+
+
+def _capture_exports(
+    args: argparse.Namespace, profile: Profile, names: Sequence[str]
+) -> tuple[list[str], Trace, Recorder | None]:
+    """The named profile signals of a run directory's ``digital_<n>.bin`` exports."""
+    run = Path(args.capture)
+    unique = list(dict.fromkeys(names))
+    channels = signal_channels(profile, unique)
+    inputs = {n: run / f"digital_{c}.bin" for n, c in zip(unique, channels, strict=True)}
+    recorder = _recorder(args, "align", dict(inputs))
+    exports = dict(zip(unique, _load_all(recorder, inputs), strict=True))
+    return list(names), export_trace([exports[name] for name in names]), recorder
+
+
+def _print_align(report: dict[str, Any], shift_fs: int) -> None:
+    """``shift_fs`` is the first discrepancy's capture edge minus its simulation edge."""
+    window = report["compared_window_s"]
+    span = "" if window is None else f" over [{window[0]:g}, {window[1]:g}) s from the anchor"
+    if report["passed"]:
+        unit = "edges" if report["clock"] is None else "sample points"
+        print(f"match: {len(report['mappings'])} signals, {report['compared']} {unit}{span}")
+        return
+    first = report["first_discrepancy"]
+    if report["missing_anchor"]:
+        anchor = report["anchor"]
+        sides = " and ".join(report["missing_anchor"])
+        print(
+            f"fail: missing_anchor: no {anchor['edge']} edge {anchor['occurrence']} "
+            f"in the {sides} trace"
+        )
+    elif first is None:
+        print(f"fail: {report['reason']}{span}")
+    else:
+        line = (
+            f"fail: {first['reason']} on {first['sim']}"
+            + ("" if first["capture"] is None else f"={first['capture']}")
+            + f" at {first['time_s']:+.9g} s from the anchor"
+            f" (simulation t={first['sim_time_s']:.12g} s,"
+            f" capture t={first['capture_time_s']:.12g} s)"
+        )
+        if first["reason"] == "edge_shift":
+            line += f": the edge to {first['expected']} moved {shift_fs / 10**15:+.6g} s"
+        elif first["expected"] is not None:
+            line += f": expected {first['expected']}, observed {first['observed']}"
+        print(line)
+
+
+def cmd_align(args: argparse.Namespace) -> int:
+    try:
+        times = _align_settings(args)
+        profile = None if args.profile is None else _decode_profile(args)
+        pairs, anchor = _align_names(args, profile)
+        sim_names = [sim for sim, _ in pairs] + [anchor[0]]
+        cap_names = [cap for _, cap in pairs] + [anchor[1]]
+        if args.clock is not None:
+            sim_names.append(args.clock)
+
+        sim_path = Path(args.sim)
+        sim_data = sim_path.read_bytes()
+        sim_vcd = _read_vcd(sim_data, sim_path)
+        selected, sim = _vcd_trace(sim_vcd, sim_path, sim_names, args.scope)
+
+        if Path(args.capture).is_dir():
+            if profile is None:
+                raise ValueError("a capture directory needs --profile to name its exports")
+            cap_paths, cap, recorder = _capture_exports(args, profile, cap_names)
+        else:
+            cap_paths, cap, recorder = _capture_vcd(args, cap_names)
+
+        clock = None if args.clock is None else sim.signals.pop()
+        anchors = (sim.signals.pop(), cap.signals.pop())
+        result = compare(
+            sim,
+            cap,
+            anchors,
+            rising=args.anchor_edge == "rising",
+            occurrence=args.occurrence,
+            after=times["after"] or 0,
+            window=times["window"],
+            tolerance=times["tolerance"] or 0,
+            clock=clock,
+            clock_rising=args.clock_edge != "falling",
+            setup=times["setup"] or 0,
+        )
+    except (ValueError, OSError, ArithmeticError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    def seconds(fs: int | None) -> float | None:
+        return None if fs is None else fs / 10**15
+
+    count = len(pairs)
+    mappings = [
+        {"sim": sim_bit.name, "capture": cap_path}
+        for sim_bit, cap_path in zip(selected[:count], cap_paths[:count], strict=True)
+    ]
+    clock_name = None if args.clock is None else selected[-1].name
+    settings: dict[str, object] = {
+        "simulation": {"file": sim_path.name, "sha256": hashlib.sha256(sim_data).hexdigest()},
+        "scope": args.scope,
+        "mappings": mappings,
+        "anchor": {
+            "sim": selected[count].name,
+            "capture": cap_paths[count],
+            "edge": args.anchor_edge,
+            "occurrence": args.occurrence,
+        },
+        "after_s": seconds(times["after"]),
+        "window_s": seconds(times["window"]),
+        "tolerance_s": seconds(times["tolerance"]),
+        "clock": clock_name,
+        "clock_edge": None if args.clock is None else args.clock_edge or "rising",
+        "setup_s": None if args.clock is None else seconds(times["setup"] or 0),
+    }
+    at_sim, at_cap = result.anchors
+    discrepancy = None
+    if (first := result.first) is not None:
+        assert at_sim is not None and at_cap is not None
+        named = (
+            {"sim": clock_name, "capture": None} if first.index is None else mappings[first.index]
+        )
+        discrepancy = {
+            **named,
+            "reason": first.reason,
+            "time_s": seconds(min(first.sim_fs, first.capture_fs)),
+            "sim_time_s": seconds(at_sim + first.sim_fs),
+            "capture_time_s": seconds(at_cap + first.capture_fs),
+            "expected": first.expected,
+            "observed": first.observed,
+        }
+    report: dict[str, Any] = {
+        "passed": result.reason is None,
+        "reason": result.reason,
+        **settings,
+        "anchor_times_s": {"simulation": seconds(at_sim), "capture": seconds(at_cap)},
+        "missing_anchor": [
+            side for side, time in (("simulation", at_sim), ("capture", at_cap)) if time is None
+        ],
+        "compared_window_s": None if result.window is None else [seconds(t) for t in result.window],
+        "compared": result.compared,
+        "first_discrepancy": discrepancy,
+    }
+    if args.json:
+        _emit_json(report)
+    else:
+        first = result.first
+        _print_align(report, 0 if first is None else first.capture_fs - first.sim_fs)
+    return _conclude(recorder, result.reason is None, {**settings, "reason": result.reason})
+
+
 def cmd_mcp_tools(args: argparse.Namespace) -> int:
     from saleae_tools.mcp import McpError, list_tools
 
@@ -1253,6 +1505,65 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.add_argument("--record", action="store_true", help=RECORD_HELP)
     s.set_defaults(fn=cmd_pin_through)
+
+    s = sub.add_parser(
+        "align",
+        help="compare a simulation VCD with a capture, aligned on an anchor edge (offline)",
+    )
+    s.add_argument("sim", help="simulation VCD")
+    s.add_argument("capture", help="capture VCD, or a run directory with --profile")
+    s.add_argument(
+        "--anchor",
+        required=True,
+        metavar="SIM[=CAP]",
+        help="signal whose edge is time zero in each trace",
+    )
+    s.add_argument(
+        "--anchor-edge", choices=["rising", "falling"], default="rising", help="default: rising"
+    )
+    s.add_argument(
+        "--occurrence", type=int, default=1, help="which such edge, counting from 1 (default: 1)"
+    )
+    s.add_argument(
+        "--map",
+        action="append",
+        metavar="SIM=CAP",
+        help="signals to compare, repeatable (default: every --profile signal by the same name)",
+    )
+    s.add_argument("--scope", help="simulation scope the simulation names are under, e.g. tb.dut")
+    s.add_argument("--profile", help="TOML bench profile: names a run directory's exports")
+    s.add_argument(
+        "--after",
+        type=_decimal,
+        default=Decimal(0),
+        metavar="S",
+        help="start comparing this many seconds after the anchor, inclusive (default: 0)",
+    )
+    s.add_argument(
+        "--window",
+        type=_decimal,
+        metavar="S",
+        help="compare this many seconds, end excluded (default: until either trace ends)",
+    )
+    s.add_argument(
+        "--tolerance",
+        type=_decimal,
+        metavar="S",
+        help="furthest an edge may move, in seconds, inclusive; required without --clock",
+    )
+    s.add_argument(
+        "--clock", metavar="SIM", help="compare levels at this simulation clock's edges instead"
+    )
+    s.add_argument("--clock-edge", choices=["rising", "falling"], help="default: rising")
+    s.add_argument(
+        "--setup",
+        type=_decimal,
+        metavar="S",
+        help="read both traces this many seconds before each clock edge (default: 0)",
+    )
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--record", action="store_true", help=RECORD_HELP)
+    s.set_defaults(fn=cmd_align)
 
     s = sub.add_parser("mcp-tools", help="list tools exposed by the Logic 2 MCP server")
     s.add_argument("--url", default="http://127.0.0.1:10530")

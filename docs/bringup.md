@@ -222,7 +222,8 @@ Each output directory must be new or empty. A run writes:
 
 `status: "complete"` says the exports were written, not that they passed
 anything. `--record` on a stage check (`slt pin-through`, `slt syncserial`,
-`slt uart`, `slt spi`, `slt i2c`) or on a bounded `slt timing` appends that
+`slt uart`, `slt spi`, `slt i2c`), on `slt align` or on a bounded `slt timing`
+appends that
 check's verdict to the `run.json` beside the exports it read, so a copied run
 directory says which assertions it passed and failed without rerunning them.
 It works with `--profile`, `--channels` or plain channel files, as long as
@@ -299,6 +300,7 @@ lets a truncated frame through:
 | `syncserial` | an interval cut off by the end of the capture; leftover bits that fill no word | wrong or missing words (`--expect`); a capture with no intervals |
 | `i2c` | a transaction cut off by the end of the capture; an unexpected NACK (an address NACK, or a data NACK on a write); with a `--min-<interval>` limit given, a transaction whose shortest interval is below it, and a capture in which no transaction shows that interval | a wrong or missing transaction (`--expect`); a capture with no transactions when no timing limit is given; a transaction without the interval, when another has it; any interval no limit was given for |
 | `pin-through` | an output that differs from the level reset forces or from the input `--latency` edges earlier; no checked clock edge at all | nothing further: the check is its own assertion |
+| `align` | any [discrepancy](#results) between the mapped signals in the window | signals not mapped, time outside the window, edge shifts within `--tolerance`, and with `--clock` anything between sample points on the simulation side |
 | `timing` | is never recorded without a bound; with one, a pulse or period outside it, and a bounded distribution with no measurement at all | every distribution left unbounded |
 
 So a `uart` entry with `"expect": null`, `"baud_tolerance": null` and
@@ -350,6 +352,167 @@ take turns and every entry that was reported as recorded is in the list. The
 operating system drops the lock when its holder exits, so a killed check does
 not block the next one. The lock file is not an artifact; delete it only when
 no check is running.
+
+## Compare a capture with a simulation
+
+`slt align` compares a simulation VCD with a capture offline. The two were
+timed from unrelated starts, so each has the time of its own **anchor edge**, a
+shared reset release or event marker, subtracted before anything is compared.
+
+```bash
+# A capture VCD from `slt vcd` or `slt capture --vcd`, signals named explicitly as sim=capture
+uv run slt align sim.vcd captures/uart-001/capture.vcd \
+  --anchor rst_n --map uart_tx=uart_tx --tolerance 20e-9
+
+# A run directory: its digital_<n>.bin exports, named by the profile's [signals].
+# With no --map, every profile signal is compared with the simulation signal of the same name.
+uv run slt align sim.vcd captures/pin-001 --profile examples/icepi-pin-through.toml \
+  --scope tb.dut --anchor rst_n --map ui_in_0=ui_in_0 --map uo_out_0=uo_out_0 \
+  --clock clk --setup 10e-9 --json
+```
+
+This example needs no hardware. The capture starts 5 µs before the simulation
+does and its `tx` edges are a few nanoseconds off:
+
+```bash
+cat > /tmp/sim.vcd <<'END'
+$timescale 1ns $end
+$scope module tb $end
+$var wire 1 ! rst_n $end
+$var wire 1 " tx $end
+$upscope $end
+$enddefinitions $end
+#0 0! 1"
+#100 1!
+#200 0"
+#300 1"
+#600
+END
+cat > /tmp/cap.vcd <<'END'
+$timescale 1ns $end
+$var wire 1 ! rst_n $end
+$var wire 1 " tx $end
+$enddefinitions $end
+#0 0! 1"
+#5100 1!
+#5212 0"
+#5292 1"
+#5600
+END
+uv run slt align /tmp/sim.vcd /tmp/cap.vcd --anchor rst_n --map tx=tx --tolerance 20e-9  # exit 0
+uv run slt align /tmp/sim.vcd /tmp/cap.vcd --anchor rst_n --map tx=tx --tolerance 10e-9  # exit 1
+```
+
+### Signals and anchors
+
+- `--map SIM=CAP` names one signal to compare and repeats. Without it,
+  `--profile` compares each of its signals by the same name on both sides.
+- A name is a signal's full hierarchical path (`tb.dut.tx`) or any unambiguous
+  tail of it (`tx`); several matches are accepted only when they are aliases of
+  one signal. With `--scope tb.dut`, every simulation name (`--map`, the profile
+  names, `--anchor`, `--clock`) is exactly `tb.dut.<name>`. A bit of a vector is
+  `name[i]`.
+- `--anchor SIM[=CAP]` is required. Time zero in each trace is the
+  `--occurrence`-th (default 1) `--anchor-edge` (default `rising`) of that
+  trace's anchor signal. Only a change from 0 to 1 or from 1 to 0 is an edge: a
+  first value, and a change from `x` or `z`, is not.
+
+### Window
+
+`--after`, `--window`, `--setup` and `--tolerance` are in seconds, read exactly
+as written. The first three must be whole numbers of femtoseconds (else exit 2);
+a `--tolerance` between two rounds down. Comparison covers
+`[after, after + window)` relative to the anchor: the start is included and the
+end is not. `--after` defaults to 0; write a negative one as
+`--after=-1e-6`. Without `--window` the end is where the first of the two traces
+ends, its last timestamp, so only the shared part is compared: check the
+reported window covers the activity you care about. With `--window`, both
+traces must cover all of it, or the comparison fails.
+
+### Without a clock: `--tolerance`
+
+`--tolerance` (seconds, required, 0 allowed) is how far an edge may move.
+
+- Levels must agree, and edges pair one to one, in order, with the same
+  direction and no more than the tolerance apart, **inclusive**. Each edge is
+  timed from the anchor, so drift that accumulates past the limit fails.
+- It is not a glitch filter. A pulse that one side has and the other lacks
+  fails however narrow it is, even when narrower than the tolerance.
+- An edge just inside the window may pair with one just outside it, on either
+  side, so jitter across a boundary passes. A partner that a trace ends before
+  showing is missing: keep the end of the window clear of edges, or simulate
+  past it.
+- Set the tolerance from the sample period of the capture plus the real delays
+  the simulation does not model. A tolerance near half a signal's period cannot
+  tell neighbouring edges apart.
+
+### With a clock: `--clock`
+
+`--clock SIM` names a **simulation** signal, which is the reference clock for
+both traces; the capture's clock is not used. For each `--clock-edge` (default
+`rising`) at time `t` in the window, both traces are read at `p = t - setup`,
+when `p` is after the window's start. `--setup` is in seconds and defaults to 0.
+
+The value read is the one held **just before** `p`: a change on the same
+timestamp as `p` is not seen, so with `--setup 0` a register that updates on
+the clock edge is read before it updates, as hardware samples it. Capture edges
+are only as accurate as the sample period, so give a `--setup` that puts `p`
+well clear of data changes, for example a quarter of the period. Both traces
+are read at the same time from the anchor, so a bench clock that drifts from
+the simulated one eventually reads the neighbouring bit.
+
+### Unknowns
+
+A capture `x` or `z`, a gap between export chunks or a missing span anywhere in
+the window fails as `capture_unknown`, even within the tolerance or between
+clock samples: that logic was not observed. A simulation `x` or `z` fails as
+`sim_unknown` wherever its value is needed, which without a clock is the whole
+window and with one is the sample points and the clock itself.
+
+Discrepancies are ordered by time. Without a clock, an edge that goes
+unmatched up to a tolerance before an unknown, on the same mapping, may have
+its partner inside it, so the unknown is reported instead. Export times are
+read to 1 fs and chunk bounds are never snapped, so even a sub-picosecond gap
+between chunks is unknown (the export's doubles resolve about 60 fs at 300 s;
+identical bounds leave no gap). Chunks
+that overlap or hold transitions outside themselves are malformed (exit 2).
+
+### Results
+
+Exit 0 is a match, 1 a failed comparison, and 2 an invalid flag, a signal that
+is absent or ambiguous, or an input that is malformed or unreadable. A failure
+prints (and `--json` reports as `first_discrepancy`) the earliest discrepancy:
+the signal, its time from the anchor and in each trace, and the expected
+(simulation) and observed (capture) values.
+
+| `reason` | Meaning |
+|---|---|
+| `level_mismatch` | the levels differ, at the window's start or at a sample point |
+| `edge_shift` | the paired edges are further apart than the tolerance |
+| `missing_transition`, `extra_transition` | a simulation edge with no capture edge, or the reverse |
+| `capture_unknown`, `sim_unknown` | that trace has no 0 or 1 where one is needed |
+| `missing_anchor` | a trace has no such anchor edge; `missing_anchor` lists which |
+| `no_overlap` | the traces share nothing after `--after` |
+| `no_samples` | `--clock` found no eligible edge |
+
+`--record` appends an `align` entry to the capture's `run.json` for every
+comparison, passed or failed. The capture must be a completed run's exports, or
+a VCD listed among its artifacts (`capture.vcd` from `slt capture --vcd`);
+anything else, or an altered file, exits 2 and leaves the manifest alone. The
+entry holds the exports' SHA-256, and in `settings` the simulation file's name
+and SHA-256, the mappings, anchor, window, tolerance or clock settings and the
+`reason`.
+
+### Supported VCD
+
+`$timescale` of 1, 10 or 100 `s` to `fs` (required), nested scopes, aliases,
+scalar `wire` and `reg`, single bits of their binary vectors, `0 1 x z` in either
+case and the `$dumpvars` family. Other variable types may be declared but not
+selected; real and string changes are skipped, except on an identifier declared
+`wire` or `reg`. Anything else is rejected.
+Several changes of one signal on one timestamp collapse to the last, so delta
+cycle glitches are not compared. Like the other offline checks this is
+synthetic-tested only; no capture from hardware has been compared.
 
 ## Triggered acquisition
 
@@ -656,11 +819,11 @@ it is synthetic-tested only; no I²C capture from hardware has been verified.
 Automation supports timed and edge-triggered captures with a bounded trigger
 wait. Aggregate pulse-width and period bounds now ship on `slt timing` (above)
 and per-transaction timing limits on `slt spi` (stage 4) and `slt i2c`
-(stage 5, above); remote stimulus orchestration and automated simulation
-alignment remain follow-on work. VCD tick
-zero is the earliest exported sample;
-align bench and simulation using a shared reset or marker signal rather than
-assuming both clocks started together.
+(stage 5, above); remote stimulus orchestration remains follow-on work. VCD
+tick zero is the earliest exported sample, so compare bench and simulation from
+a shared reset or marker edge with
+[`slt align`](#compare-a-capture-with-a-simulation) rather than assuming both
+clocks started together.
 
 ## Validation before hardware arrival
 
