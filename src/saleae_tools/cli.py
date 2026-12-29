@@ -913,11 +913,15 @@ def cmd_pin_through(args: argparse.Namespace) -> int:
     return _conclude(recorder, result.passed, {key: report[key] for key in settings})
 
 
-def _seconds_fs(value: float, flag: str) -> int:
-    """A finite number of seconds as femtoseconds, rounded from its decimal form."""
+def _seconds_fs(value: float, flag: str, limit: bool = False) -> int:
+    """A finite number of seconds as femtoseconds, rounded from its decimal form.
+
+    An inclusive upper ``limit`` rounds down, so it never admits more than asked.
+    """
     if not math.isfinite(value):
         raise ValueError(f"{flag} must be a finite number of seconds")
-    return round(Decimal(repr(value)).scaleb(15))
+    fs = Decimal(repr(value)).scaleb(15)
+    return math.floor(fs) if limit else round(fs)
 
 
 def _name_pair(text: str, flag: str, required: bool) -> tuple[str, str]:
@@ -959,7 +963,7 @@ def _align_settings(args: argparse.Namespace) -> dict[str, int | None]:
             raise ValueError("--window must be positive")
     for name in ("tolerance", "setup"):
         value = getattr(args, name)
-        times[name] = 0 if value is None else _seconds_fs(value, f"--{name}")
+        times[name] = 0 if value is None else _seconds_fs(value, f"--{name}", name == "tolerance")
         if value is not None and value < 0:
             raise ValueError(f"--{name} must not be negative")
     return times

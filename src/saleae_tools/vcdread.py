@@ -10,7 +10,8 @@ Supported:
   share an identifier code are aliases of one signal;
 * ``#time``, scalar ``0 1 x z`` and vector ``b...`` changes in either case,
   inside or outside ``$dumpvars`` / ``$dumpall`` / ``$dumpon`` / ``$dumpoff``.
-  Real (``r``) and string (``s``) changes are skipped.
+  Real (``r``) and string (``s``) changes are skipped, except on an identifier
+  declared ``wire`` or ``reg``, where they are an error.
 
 Anything else is a ``VcdError``. Every time is an integer number of
 femtoseconds, the finest timescale VCD has, so no comparison rounds.
@@ -151,6 +152,7 @@ class Vcd:
         self._tokens = _tokens(text)
         self.vars: list[Var] = []
         self._widths: dict[str, int] = {}
+        self._bit_codes: set[str] = set()  # identifiers declared wire or reg
         self.timescale_fs = self._header()
         self._read = False
 
@@ -182,6 +184,8 @@ class Vcd:
                 if self._widths.setdefault(var.code, var.width) != var.width:
                     raise VcdError(f"aliases of identifier {var.code!r} differ in width")
                 self.vars.append(var)
+                if var.kind in _SELECTABLE:
+                    self._bit_codes.add(var.code)
             else:
                 if words or scopes:
                     raise VcdError("$enddefinitions inside an open $scope, or with content")
@@ -271,6 +275,8 @@ class Vcd:
                 if code not in self._widths:
                     raise VcdError(f"change {token!r} names no variable")
                 if head in "rRsS":
+                    if code in self._bit_codes:
+                        raise VcdError(f"change {token!r} is not a value of a wire or reg")
                     continue
                 width = self._widths[code]
                 if not value or len(value) > width or not _STATES.issuperset(value):

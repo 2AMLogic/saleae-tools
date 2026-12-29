@@ -15,7 +15,7 @@ from saleae_tools import session
 from saleae_tools.align import _best_pairing, _Edges
 from saleae_tools.cli import main
 from saleae_tools.profile import load_profile
-from saleae_tools.vcd import write_vcd
+from saleae_tools.vcd import export_trace, write_vcd
 
 PROFILE = """
 version = 1
@@ -576,3 +576,112 @@ def test_human_output_says_how_far_an_edge_moved(bench):
     argv = ["align", sim, cap, "--anchor", "rst_n", "--map", "tx=tx", "--tolerance", "20e-9"]
     assert main(argv) == 1
     assert bench.capsys.readouterr().out.endswith(": the edge to 0 moved +3e-08 s\n")
+
+
+@pytest.mark.parametrize("change", ["r0 ", "shello "])
+def test_a_real_or_string_change_on_a_wire_is_malformed(run_dir, bench, change):
+    cap = run_dir / "capture.vcd"
+    text = cap.read_text()
+    code = next(line.split()[3] for line in text.splitlines() if " tx " in line)
+    cap.write_text(f"{text}#20000\n{change}{code}\n")
+    manifest = run_dir / "run.json"
+    document = json.loads(manifest.read_text())
+    for artifact in document["artifacts"]:
+        if artifact["file"] == cap.name:
+            artifact["sha256"] = hashlib.sha256(cap.read_bytes()).hexdigest()
+            artifact["size_bytes"] = cap.stat().st_size
+    manifest.write_text(json.dumps(document))
+    before = manifest.read_bytes()
+    code_, err = bench.call(*_align_argv(run_dir.parent, cap, "--record"))
+    assert code_ == 2 and "wire or reg" in err, err
+    assert manifest.read_bytes() == before
+
+
+def test_a_real_variable_elsewhere_is_skipped(bench):
+    sim = Path(_vcd(bench.root / "s.vcd", 600, rst_n=RST, tx=TX))
+    text = sim.read_text().replace("$upscope", "$var real 64 % v $end\n$upscope")
+    sim.write_text(text + "r1.5 %\n")
+    _pass(bench.call(str(sim), str(sim), "--anchor", "rst_n", "--map", "tx=tx", "--tolerance", "0"))
+
+
+def _raw_run(bench, *chunks):
+    """Compare raw ``tx`` chunks with a simulation whose ``tx`` rises 40 ns after reset."""
+    run = bench.root / "raw"
+    run.mkdir()
+    be.write_digital(run / "digital_0.bin", _export(0, [10e-9], end=200e-9))
+    tx = be.DigitalExport(1, [_export(*args[:2], **args[2]).chunks[0] for args in chunks])
+    be.write_digital(run / "digital_1.bin", tx)
+    profile = bench.root / "p.toml"
+    profile.write_text(PROFILE)
+    sim = _vcd(bench.root / "s.vcd", 200, rst_n=[(0, 0), (10, 1)], tx=[(0, 0), (50, 1)])
+    return bench.call(
+        *(sim, str(run), "--profile", str(profile), "--anchor", "rst_n"),
+        *("--map", "tx=tx", "--tolerance", "0", "--window", "80e-9"),
+    )
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [(0, [], {"end": 80e-9}), (1, [], {"begin": 50e-9, "end": 100e-9})],  # overlap
+        [(0, [60e-9], {"end": 50e-9})],  # transition after its chunk
+        [(0, [1e-9], {"begin": 2e-9, "end": 100e-9})],  # and before it
+        [(0, [50e-9, 50e-9], {"end": 100e-9})],
+        [(0, [], {"begin": 50e-9, "end": 40e-9})],
+    ],
+)
+def test_contradictory_export_chunks_exit_2(bench, chunks):
+    code, err = _raw_run(bench, *chunks)
+    assert code == 2 and "not a capture's" in err, err
+
+
+@pytest.mark.parametrize("gap", [1e-15, 400e-15, 600e-15])
+def test_a_sub_picosecond_export_gap_is_unknown(bench, gap):
+    first = _fail(
+        _raw_run(bench, (0, [], {"end": 40e-9}), (0, [50e-9], {"begin": 40e-9 + gap})),
+        "capture_unknown",
+    )
+    assert (first["expected"], first["observed"]) == ("0", "x")
+
+
+@pytest.mark.parametrize("begin", [0.0, 7.0, 300.0])
+def test_export_times_carry_no_rounding_noise(begin):
+    times = [begin + n * 2e-9 for n in (1, 7, 1001)]
+    trace = export_trace([_export(0, times, begin=begin, end=begin + 1e-5)])
+    assert [t - trace.start for t in trace.signals[0].times[1:-1]] == [
+        2_000_000,
+        14_000_000,
+        2_002_000_000,
+    ]
+
+
+def test_a_later_unknown_does_not_outrank_an_earlier_failure(bench):
+    sim = _vcd(bench.root / "s.vcd", 600, go=RST, q=[(0, 0)], aux=[(0, 0)])
+    cap = _vcd(bench.root / "c.vcd", 600, go=RST, q=[(0, 1)], aux=[(0, 0), (105, "z")])
+    first = _fail(
+        bench.call(
+            *(sim, cap, "--anchor", "go", "--map", "q=q", "--map", "aux=aux"),
+            *("--tolerance", "20e-9"),
+        ),
+        "level_mismatch",
+    )
+    assert (first["sim"], first["time_s"]) == ("tb.q", 0.0)
+
+
+@pytest.mark.parametrize("side", ["capture", "sim"])
+def test_an_unknown_reports_the_values_it_found(bench, side):
+    known, unknown = [(0, 0)], [(0, 0), (105, "z")]
+    sim = _vcd(bench.root / "s.vcd", 600, go=RST, q=unknown if side == "sim" else known)
+    cap = _vcd(bench.root / "c.vcd", 600, go=RST, q=unknown if side == "capture" else known)
+    first = _fail(
+        bench.call(sim, cap, "--anchor", "go", "--map", "q=q", "--tolerance", "0"),
+        f"{side}_unknown",
+    )
+    values = ("0", "z") if side == "capture" else ("z", "0")
+    assert (first["expected"], first["observed"]) == values
+
+
+def test_a_tolerance_is_never_rounded_up(bench):
+    cap = _shifted(TX, t200=1)
+    _fail(bench.run(cap, "--tolerance", "9.999999e-10"), "edge_shift")
+    _pass(bench.run(cap, "--tolerance", "1e-9"))

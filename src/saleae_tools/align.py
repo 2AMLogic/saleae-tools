@@ -16,6 +16,10 @@ both traces at ``p = t - setup``, for every ``p`` after the start. The value
 read is the one held just before ``p``, so a change at the same time as ``p``,
 such as a register updating on its own clock edge, is not seen.
 
+The first discrepancy is the earliest one. Without a clock, an unknown also
+stands in for a failure up to a tolerance before it, on the same signal pair,
+that an edge inside the unknown could explain.
+
 A capture ``x``, ``z``, gap or missing span anywhere in the window fails as
 ``capture_unknown``: the logic there was not observed. A simulation unknown
 fails as ``sim_unknown`` wherever its value is needed: the whole window without
@@ -224,8 +228,12 @@ def _level_failure(
     pairs: list[tuple[int, int]],
     start: int,
     end: int,
+    hidden: Sequence[set[int]],
 ) -> Discrepancy | None:
-    """The first binary level difference that no pair's own shift explains."""
+    """The first binary level difference that no pair's own shift explains.
+
+    One starting at a time in ``hidden`` may be explained by an unknown.
+    """
     opens = [min(pair) for pair in pairs]
     closes = [max(pair) for pair in pairs]
     times = {start}
@@ -234,6 +242,8 @@ def _level_failure(
             signal.times[bisect_right(signal.times, start) : bisect_left(signal.times, end)]
         )
     for time in sorted(times):
+        if any(time in edges for edges in hidden):
+            continue
         expected, observed = _at(sim, time), _at(cap, time)
         if expected == observed or expected not in _BINARY or observed not in _BINARY:
             continue
@@ -246,6 +256,24 @@ def _level_failure(
 Found = list[tuple[tuple[int, int, int], Discrepancy]]  # (time, rank, signal), discrepancy
 
 
+def _unknown(reason: str, index: int, time: int, sim: Trace, cap: Trace) -> Discrepancy:
+    """An unknown with what each side holds there; past a trace's span it holds ``x``."""
+    expected, observed = (
+        _at(trace.signals[index], time) if trace.start <= time < trace.end else "x"
+        for trace in (sim, cap)
+    )
+    return Discrepancy(reason, index, time, time, expected, observed)
+
+
+def _obscured(failure: Discrepancy, unknown: Discrepancy, tolerance: int) -> bool:
+    """Whether an edge hidden in ``unknown`` could be the partner ``failure`` lacks."""
+    if unknown.reason == "capture_unknown":
+        lacking, edge = "missing_transition", failure.sim_fs
+    else:
+        lacking, edge = "extra_transition", failure.capture_fs
+    return failure.reason in (lacking, "edge_shift") and edge >= unknown.sim_fs - tolerance
+
+
 def _by_tolerance(
     sim: Trace, cap: Trace, count: int, start: int, end: int, tolerance: int
 ) -> tuple[int, Found]:
@@ -253,22 +281,27 @@ def _by_tolerance(
     found: Found = []
     for index in range(count):
         sim_sig, cap_sig = sim.signals[index], cap.signals[index]
-        # An unknown can hide an edge up to a tolerance earlier, so it is ranked there.
-        for reason, trace, signal, rank in (
-            ("capture_unknown", cap, cap_sig, 0),
-            ("sim_unknown", sim, sim_sig, 1),
+        unknowns: list[Discrepancy] = []
+        # Edges of the known side that a partner inside the unknown could explain.
+        hidden: list[set[int]] = []
+        for reason, trace, signal, known, rank in (
+            ("capture_unknown", cap, cap_sig, sim_sig, 0),
+            ("sim_unknown", sim, sim_sig, cap_sig, 1),
         ):
             if (time := _first_unknown(trace, signal, start, end)) is not None:
-                key = (time - tolerance, rank, index)
-                found.append((key, Discrepancy(reason, index, time, time)))
+                unknown = _unknown(reason, index, time, sim, cap)
+                unknowns.append(unknown)
+                found.append(((time, rank, index), unknown))
+                hidden.append({t for t in _edges(known) if time - tolerance <= t <= time})
         sim_edges = _Edges.of(sim_sig, start, end)
         cap_edges = _Edges.of(cap_sig, start, end)
         pairing = _best_pairing(sim_edges, cap_edges, tolerance)
         compared += len(pairing.pairs)
         if pairing.failed is not None:
             failure = _edge_failure(index, pairing, sim_edges, cap_edges, sim_sig, cap_sig)
-            found.append(((pairing.failed_at, 2, index), failure))
-        if level := _level_failure(index, sim_sig, cap_sig, pairing.pairs, start, end):
+            if not any(_obscured(failure, unknown, tolerance) for unknown in unknowns):
+                found.append(((pairing.failed_at, 2, index), failure))
+        if level := _level_failure(index, sim_sig, cap_sig, pairing.pairs, start, end, hidden):
             found.append(((level.sim_fs, 3, index), level))
     return compared, found
 
@@ -285,14 +318,15 @@ def _by_clock(
 ) -> tuple[int, Found]:
     found: Found = []
     if (time := _first_unknown(sim, clock, start, end)) is not None:
-        found.append(((time, 1, -1), Discrepancy("sim_unknown", None, time, time)))
+        held = _at(clock, time) if time < sim.end else "x"
+        found.append(((time, 1, -1), Discrepancy("sim_unknown", None, time, time, held)))
     samples = [
         edge - setup for edge in _edges(clock, rising) if start < edge - setup and edge < end
     ]
     for index in range(count):
         sim_sig, cap_sig = sim.signals[index], cap.signals[index]
         if (time := _first_unknown(cap, cap_sig, start, end)) is not None:
-            found.append(((time, 0, index), Discrepancy("capture_unknown", index, time, time)))
+            found.append(((time, 0, index), _unknown("capture_unknown", index, time, sim, cap)))
         for time in samples:
             expected, observed = _before(sim_sig, time), _before(cap_sig, time)
             if expected not in _BINARY:

@@ -467,6 +467,12 @@ clock samples: that logic was not observed. A simulation `x` or `z` fails as
 `sim_unknown` wherever its value is needed, which without a clock is the whole
 window and with one is the sample points and the clock itself.
 
+Discrepancies are ordered by time. Without a clock, an edge that goes
+unmatched up to a tolerance before an unknown, on the same mapping, may have
+its partner inside it, so the unknown is reported instead. Export times are
+read to 1 fs, so even a sub-picosecond gap between chunks is unknown. Chunks
+that overlap or hold transitions outside themselves are malformed (exit 2).
+
 ### Results
 
 Exit 0 is a match, 1 a failed comparison, and 2 an invalid flag, a signal that
@@ -498,7 +504,8 @@ and SHA-256, the mappings, anchor, window, tolerance or clock settings and the
 `$timescale` of 1, 10 or 100 `s` to `fs` (required), nested scopes, aliases,
 scalar `wire` and `reg`, single bits of their binary vectors, `0 1 x z` in either
 case and the `$dumpvars` family. Other variable types may be declared but not
-selected; real and string changes are skipped. Anything else is rejected.
+selected; real and string changes are skipped, except on an identifier declared
+`wire` or `reg`. Anything else is rejected.
 Several changes of one signal on one timestamp collapse to the last, so delta
 cycle glitches are not compared. Like the other offline checks this is
 synthetic-tested only; no capture from hardware has been compared.
