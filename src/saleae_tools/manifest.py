@@ -7,8 +7,8 @@ failed. Stdlib-only, like the checks themselves.
 
 Two guarantees, both about what a recorded verdict means:
 
-* It describes the bytes that were decoded. ``Recorder.read_digital`` reads
-  each export once and hashes and decodes that same read, so the digest kept
+* It describes the bytes that were decoded. ``Recorder.read_bytes`` reads
+  each export once and what is decoded is that same hashed read, so the digest kept
   with a verdict cannot belong to a different file than the one checked.
 * No acknowledged result is lost. Each append reads, extends and replaces
   ``run.json`` while holding a lock that every process recording into that run
@@ -187,12 +187,16 @@ class Recorder:
         return cls(run, verb, profile, dict(inputs), listed)
 
     def read_digital(self, role: str) -> DigitalExport:
-        """Decode the export for ``role``, keeping the digest of the bytes decoded.
+        """Decode the export for ``role``, keeping the digest of the bytes decoded."""
+        return parse_digital(self.read_bytes(role), self.paths[role])
 
-        The file is read once: the SHA-256 and the decoded export both come from
-        that read, so a file replaced while the check runs cannot be hashed as one
-        export and decoded as another. Raises ValueError, before anything is
-        decoded, unless the bytes are the ones the manifest hashed.
+    def read_bytes(self, role: str) -> bytes:
+        """The bytes of the export for ``role``, keeping their digest.
+
+        The file is read once: the SHA-256 and whatever the caller decodes both
+        come from that read, so a file replaced while the check runs cannot be
+        hashed as one export and decoded as another. Raises ValueError, before
+        anything is decoded, unless the bytes are the ones the manifest hashed.
         """
         path = self.paths[role]
         try:
@@ -205,9 +209,8 @@ class Recorder:
                 f"{path} no longer matches its sha256 in {self.path}; "
                 "the export changed after the run"
             )
-        export = parse_digital(data, path)
         self.digests[role] = digest
-        return export
+        return data
 
     def append(self, passed: bool, settings: dict[str, object]) -> None:
         """Add this check's verdict to the manifest, keeping every earlier field and entry.

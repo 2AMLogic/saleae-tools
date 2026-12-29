@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from saleae_tools.binexport import DigitalExport
+from saleae_tools.vcdread import Signal, Trace
 
 _TIMESCALES = {"1s": 1, "1ms": 1e-3, "1us": 1e-6, "1ns": 1e-9, "1ps": 1e-12}
 
@@ -49,6 +50,30 @@ def _events(export: DigitalExport, unit: float, t0: float) -> Iterable[tuple[int
         prev_end = round((c.end_time - t0) / unit)
     if prev_end is not None:
         yield prev_end, "x"
+
+
+def export_trace(exports: Sequence[DigitalExport]) -> Trace:
+    """The exports as ``slt align`` compares them, one signal each.
+
+    Times are the exports' own, to 1 ps from the earliest ``begin_time``. A gap
+    between chunks and the end of a channel read ``x``, as in ``write_vcd``.
+    Raises ValueError for an export whose times or states cannot be a capture.
+    """
+    origin = min((e.begin_time for e in exports if e.chunks), default=0.0)
+    start = end = round(origin * 1e15)
+    signals = []
+    for export in exports:
+        signal = Signal()
+        previous = start
+        for tick, value in _events(export, 1e-12, origin):
+            time = start + tick * 1000
+            if time < previous or value not in ("0", "1", "x"):
+                raise ValueError(f"{export.path}: chunk times or states are not a capture's")
+            signal.add(time, value)
+            previous = time
+        end = max(end, previous)
+        signals.append(signal)
+    return Trace(start, end, signals)
 
 
 def write_vcd(

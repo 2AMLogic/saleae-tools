@@ -51,8 +51,9 @@ this package's Ruff checks.
 | `saleae_tools.i2c` | stdlib | Offline I2C decoder (START / repeated START / STOP, 7-bit address, ACK/NACK per byte) over `digital_N.bin` exports; `--expect ADDR:w|r:BYTES` asserts one transaction, and a controller-NACKed final read byte is not a failure. Each transaction also carries its shortest SCL low and high time, data setup and hold, START, repeated START and STOP timing and the bus free time before it; `--min-<interval>` limits in seconds make them a check. Synthetic-tested only; no iCEPi I²C capture has been verified. |
 | `saleae_tools.pinthrough` | stdlib | Offline check for the bring-up stage 1 pin-through stub: over `clk`, `ui_in_0`, `uo_out_0`, `rst_n` and optional `ena` exports it verifies that reset forces the output level and that the output tracks the input by `--latency` clock edges, and exits 1 on a mismatch or a capture with no checked clock edge. Synthetic-tested only; no iCEPi pin-through capture has been verified. |
 | `saleae_tools.manifest` | stdlib | Appends a check's inputs, effective settings and pass/fail to the `checks` list of a completed run's `run.json` (`--record`), hashing the bytes each check decodes and comparing them with the manifest's SHA-256, then replacing the file in one rename under a lock that keeps concurrent checks' entries. |
+| `saleae_tools.align` / `vcdread` | stdlib | Compares a simulation VCD with a capture (VCD or exports) from a shared anchor edge, by edge tolerance or at simulation clock edges, telling jitter from wrong logic, missing activity and unobserved spans; reads a documented subset of VCD. Synthetic-tested only. |
 | `saleae_tools.mcp` | stdlib | Enumerates the tools on Logic 2's built-in MCP server, since Saleae does not publish the list. |
-| `slt` CLI | | `info`, `dump`, `vcd`, `timing`, `uart`, `spi`, `syncserial`, `i2c`, `pin-through`, `devices`, `capture`, `export`, `mcp-tools`. |
+| `slt` CLI | | `info`, `dump`, `vcd`, `timing`, `uart`, `spi`, `syncserial`, `i2c`, `pin-through`, `align`, `devices`, `capture`, `export`, `mcp-tools`. |
 | [`docs/survey.md`](docs/survey.md) | | The open source landscape as of 2026-09-21, with the reasoning behind the choices above. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | | Where the work stands, what comes next and what waits on the bench. |
 
@@ -131,6 +132,14 @@ slt syncserial captures/loader-001 --profile examples/icepi-loader.toml --expect
 slt i2c captures/i2c-001 --profile examples/icepi-i2c.toml --expect 3c:w:01,02,03
 slt pin-through captures/pin-001 --profile examples/icepi-pin-through.toml --latency 1
 
+# Compare a simulation with a capture, each timed from its own rst_n rising edge; edges may
+# move 20 ns (exit 1 on a discrepancy, 2 on bad flags, signals or files)
+slt align sim.vcd captures/uart-001/capture.vcd --anchor rst_n --map uart_tx=uart_tx --tolerance 20e-9
+
+# The same from the run's exports, sampling at the simulation's clock edges, 10 ns early
+slt align sim.vcd captures/pin-001 --profile examples/icepi-pin-through.toml --scope tb.dut \
+  --anchor rst_n --map uo_out_0=uo_out_0 --clock clk --setup 10e-9 --record
+
 # Keep a check's verdict, pass or fail, in the run's run.json (opt-in; a check never writes without --record)
 slt uart captures/uart-001 --profile examples/icepi-uart.toml --analyzer uart_tx --expect 55,00,ff --record
 
@@ -157,8 +166,8 @@ revision, test case and wiring in `run.json`; `--json` prints that manifest.
 PyPI client uses the running GUI automation server.
 
 `status: "complete"` in `run.json` only says the exports were written. Add
-`--record` to `slt pin-through`, `syncserial`, `uart`, `spi`, `i2c`, or to
-`slt timing` with at least one bound, to append that check's verb, input
+`--record` to `slt pin-through`, `syncserial`, `uart`, `spi`, `i2c`, `align`,
+or to `slt timing` with at least one bound, to append that check's verb, input
 files, effective settings (expected words, tolerance, SPI or I2C timing limits,
 or the `timing` bounds given) and `passed` to the manifest's `checks` list, next
 to the artifact hashes.
@@ -231,6 +240,11 @@ not finite exits 2, and with no limit given the text output and exit status are
 unchanged. The resolution is one sample period of the capture. The
 [bench workflow](docs/bringup.md#protocol-emulator-milestones) defines each
 interval and its edge cases.
+
+`slt align` has its own rules for the window, the tolerance and clocked
+sampling; see
+[Compare a capture with a simulation](docs/bringup.md#compare-a-capture-with-a-simulation),
+which also has an example that runs without hardware.
 
 ## Enabling the servers in Logic 2
 
