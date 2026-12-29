@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.199",
-  "loom_commit": "56392910a1779be8c439bbf777d414e9805ac046",
+  "loom_version": "0.20.200",
+  "loom_commit": "5baab504f21d7f6b0845468c59f570203315a277",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -883,5 +883,5 @@
     ".agents/skills/loom-judge/references/resync-pr-upstream-defects-part2.md"
   ],
   "requires_daemon": "0.20.189",
-  "last_resync": "2026-12-28"
+  "last_resync": "2026-12-29"
 }
