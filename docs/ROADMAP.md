@@ -69,7 +69,7 @@ Python 3.12 and 3.13, `.github/workflows/ci.yml`):
   analyzer settings from the TOML (#87 via #88). `slt pin-through` gained
   profile support in #93. Both landed on 2026-12-15 and are covered by
   `tests/test_profile_decode.py`. `slt timing` takes `--profile` with
-  `--signal` (#117 via #120).
+  `--signal` (#119 via #123).
 - **Check verdicts in `run.json`** (`manifest.py`, #100 via #108). With
   `--record`, a stage check, a bounded `slt timing` or `slt align` appends its
   inputs, settings and pass/fail to the `checks` list of a completed run, beside
