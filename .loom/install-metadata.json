@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.200",
-  "loom_commit": "5baab504f21d7f6b0845468c59f570203315a277",
+  "loom_version": "0.20.203",
+  "loom_commit": "49c70eba4c5082d3985a4b9aeacdd39afbb038fc",
   "install_date": "2026-11-04",
   "installed_files": [
     ".loom/docs/observability.md",
@@ -880,7 +880,12 @@
     ".loom/scripts/tests/test-forge-transient-classification.sh",
     ".loom/scripts/tests/test-sweep-pr-mode.sh",
     ".agents/skills/loom-doctor/references/resync-pr-upstream-defects-part2.md",
-    ".agents/skills/loom-judge/references/resync-pr-upstream-defects-part2.md"
+    ".agents/skills/loom-judge/references/resync-pr-upstream-defects-part2.md",
+    ".loom/docs/champion-reference-rationale.md",
+    ".loom/docs/kept-set-gate.md",
+    ".loom/scripts/post-comment.sh",
+    ".loom/scripts/tests/test-champion-issue-promo-escalation-respects-human-hold.sh",
+    ".loom/scripts/tests/test-champion-markerless-park.sh"
   ],
   "requires_daemon": "0.20.189",
   "last_resync": "2026-12-29"
