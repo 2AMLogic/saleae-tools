@@ -14,6 +14,7 @@ import heapq
 import math
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import TextIO
 
@@ -72,15 +73,18 @@ def _check_chunks(export: DigitalExport) -> None:
         previous_end = c.end_time
 
 
-def _offset_fs(time: float, origin: float) -> int:
-    """``time - origin`` in femtoseconds, free of the doubles' own rounding noise.
+def _exact_fs(time: float, origin: float) -> int:
+    """``time - origin`` to the nearest femtosecond, subtracted without rounding."""
+    return round((Fraction(time) - Fraction(origin)) * 10**15)
 
-    A value within two ulps of a whole picosecond is that picosecond. Anything
-    further off, such as a sub-picosecond gap between chunks, is kept.
+
+def _edge_fs(time: float, origin: float) -> int:
+    """A transition's offset, free of the doubles' own rounding noise.
+
+    A value within two ulps of a whole picosecond is that picosecond.
     """
-    offset = time - origin
-    fs = round(offset * 1e15)
-    ps = round(offset * 1e12) * 1000
+    fs = _exact_fs(time, origin)
+    ps = round(fs, -3)
     return ps if abs(fs - ps) <= 2e15 * math.ulp(max(abs(time), abs(origin))) else fs
 
 
@@ -89,26 +93,30 @@ def export_trace(exports: Sequence[DigitalExport]) -> Trace:
 
     Times are the exports' own, in femtoseconds from the earliest ``begin_time``.
     A gap between chunks and the end of a channel read ``x``, as in ``write_vcd``.
+    Chunk bounds are never snapped, so a gap of a femtosecond or more survives;
+    transitions are snapped, but stay inside their chunk.
     Raises ValueError for an export whose times or states cannot be a capture.
     """
     origin = min((e.begin_time for e in exports if e.chunks), default=0.0)
     for export in exports:
         _check_chunks(export)
-    start = end = round(origin * 1e15)
+    start = end = round(Fraction(origin) * 10**15)
     signals = []
     for export in exports:
         signal = Signal()
         previous: int | None = None  # where the previous chunk ended
         for c in export.chunks:
-            begin = start + _offset_fs(c.begin_time, origin)
+            begin = start + _exact_fs(c.begin_time, origin)
+            stop = start + _exact_fs(c.end_time, origin)
             if previous is not None and begin > previous:
                 signal.add(previous, "x")
             state = c.initial_state
             signal.add(begin, str(state))
             for t in c.transitions:
                 state ^= 1
-                signal.add(start + _offset_fs(t, origin), str(state))
-            previous = start + _offset_fs(c.end_time, origin)
+                at = start + _edge_fs(t, origin)
+                signal.add(min(max(at, begin), stop), str(state))
+            previous = stop
         if previous is not None:
             signal.add(previous, "x")
             end = max(end, previous)

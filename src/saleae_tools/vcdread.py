@@ -168,7 +168,12 @@ class Vcd:
             words = _section(self._tokens, token)
             if token == "$timescale":
                 match = _TIMESCALE.fullmatch("".join(words))
-                if match is None or timescale is not None:
+                # "1ns" or "1 ns": a split number or unit is not a timescale.
+                if (
+                    match is None
+                    or words not in ([match[0]], [match[1], match[2]])
+                    or timescale is not None
+                ):
                     raise VcdError(f"malformed or repeated $timescale {' '.join(words)!r}")
                 timescale = int(match[1]) * _UNIT_FS[match[2]]
             elif token == "$scope":

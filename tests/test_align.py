@@ -685,3 +685,73 @@ def test_a_tolerance_is_never_rounded_up(bench):
     cap = _shifted(TX, t200=1)
     _fail(bench.run(cap, "--tolerance", "9.999999e-10"), "edge_shift")
     _pass(bench.run(cap, "--tolerance", "1e-9"))
+
+
+@pytest.mark.parametrize(("gap", "code"), [(0.0, 0), (100e-15, 1)])
+def test_an_export_gap_survives_a_large_capture_time(bench, gap, code):
+    """At 300 s the gap is two ulps, inside the noise that transitions snap over."""
+    begin, split = 300.0, 300.0 + 50e-9
+    low = ((0, [], {"begin": begin, "end": split}), (0, [], {"begin": split + gap, "end": 301.0}))
+    reset = (0, [begin + 10e-9], {"begin": begin, "end": 301.0})
+    for name, chunks in (("digital_0", [reset]), ("digital_1", low)):
+        parts = [_export(state, times, **span).chunks[0] for state, times, span in chunks]
+        be.write_digital(bench.root / f"{name}.bin", be.DigitalExport(1, parts))
+    (bench.root / "p.toml").write_text(PROFILE)
+    sim = _vcd(bench.root / "s.vcd", 200, rst_n=[(0, 0), (10, 1)], tx=[(0, 0)])
+    got, report = bench.call(
+        sim,
+        str(bench.root),
+        *("--profile", str(bench.root / "p.toml"), "--anchor", "rst_n"),
+        *("--map", "tx=tx", "--tolerance", "0", "--window", "80e-9"),
+    )
+    assert got == code, report
+    assert report["reason"] == (None if code == 0 else "capture_unknown")
+
+
+def test_a_tolerance_is_read_from_its_text_not_a_float(bench):
+    """This one is below 1 ns, though its nearest float is 1e-9."""
+    cap = _shifted(TX, t200=1)
+    first = _fail(bench.run(cap, "--tolerance", "9.99999999999999999e-10"), "edge_shift")
+    assert first["sim"] == "tb.tx"
+    report = _fail(bench.run(cap, "--tolerance", "0." + "0" * 9 + "9" * 40), "edge_shift")
+    assert report["capture"] == "tb.tx"
+    assert _pass(bench.run(cap, "--tolerance", "1e-9"))["tolerance_s"] == 1e-9
+
+
+@pytest.mark.parametrize("flag", ["--window", "--after", "--setup"])
+def test_an_interval_bound_between_femtoseconds_is_rejected(bench, flag):
+    clock = () if flag != "--setup" else ("--clock", "tx")
+    code, err = bench.run(TX, *clock, flag, "60.0000004e-9")
+    assert code == 2 and f"{flag} must be a whole number of femtoseconds" in err, err
+
+
+def test_a_window_excludes_exactly_its_end(bench):
+    cap = [(0, 0), (160, "x")]  # 60 ns after reset
+    _pass(bench.run(cap, "--window", "60e-9", sim_tx=[(0, 0)]))
+    _fail(bench.run(cap, "--window", "60.000001e-9", sim_tx=[(0, 0)]), "capture_unknown")
+
+
+@pytest.mark.parametrize(("timescale", "code"), [("1ns", 0), ("1 ns", 0), ("1 n s", 2)])
+def test_a_split_timescale_unit_is_malformed(bench, timescale, code):
+    sim = _vcd(bench.root / "s.vcd", 600, rst_n=RST, tx=TX)
+    cap = _vcd(bench.root / "c.vcd", 600, timescale, rst_n=RST, tx=TX)
+    got, _ = bench.call(sim, cap, "--anchor", "rst_n", "--map", "tx=tx", "--tolerance", "0")
+    assert got == code
+
+
+def test_human_output_shows_a_shift_far_from_time_zero(bench):
+    """Seconds as floats cannot hold 1 fs at 300 s; the integer edge times can."""
+    begin = 300 * 10**15
+    sim, cap = (
+        _vcd(
+            bench.root / f"{name}.vcd",
+            begin + 10**6,
+            "1fs",
+            rst_n=[(0, 0), (begin, 1)],
+            tx=[(0, 0), (begin + 1000 + shift, 1)],
+        )
+        for name, shift in (("s", 0), ("c", 1))
+    )
+    argv = ["align", sim, cap, "--anchor", "rst_n", "--map", "tx=tx", "--tolerance", "0"]
+    assert main(argv) == 1
+    assert bench.capsys.readouterr().out.endswith(": the edge to 1 moved +1e-15 s\n")

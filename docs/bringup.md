@@ -419,7 +419,9 @@ uv run slt align /tmp/sim.vcd /tmp/cap.vcd --anchor rst_n --map tx=tx --toleranc
 
 ### Window
 
-`--after` and `--window` are in seconds. Comparison covers
+`--after`, `--window`, `--setup` and `--tolerance` are in seconds, read exactly
+as written. The first three must be whole numbers of femtoseconds (else exit 2);
+a `--tolerance` between two rounds down. Comparison covers
 `[after, after + window)` relative to the anchor: the start is included and the
 end is not. `--after` defaults to 0; write a negative one as
 `--after=-1e-6`. Without `--window` the end is where the first of the two traces
@@ -470,7 +472,9 @@ window and with one is the sample points and the clock itself.
 Discrepancies are ordered by time. Without a clock, an edge that goes
 unmatched up to a tolerance before an unknown, on the same mapping, may have
 its partner inside it, so the unknown is reported instead. Export times are
-read to 1 fs, so even a sub-picosecond gap between chunks is unknown. Chunks
+read to 1 fs and chunk bounds are never snapped, so even a sub-picosecond gap
+between chunks is unknown (the export's doubles resolve about 60 fs at 300 s;
+identical bounds leave no gap). Chunks
 that overlap or hold transitions outside themselves are malformed (exit 2).
 
 ### Results

@@ -10,7 +10,7 @@ import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -913,15 +913,27 @@ def cmd_pin_through(args: argparse.Namespace) -> int:
     return _conclude(recorder, result.passed, {key: report[key] for key in settings})
 
 
-def _seconds_fs(value: float, flag: str, limit: bool = False) -> int:
-    """A finite number of seconds as femtoseconds, rounded from its decimal form.
+def _decimal(text: str) -> Decimal:
+    """A timing flag as written: a float would already have rounded it."""
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError(f"invalid number: {text!r}") from None
+
+
+def _seconds_fs(value: Decimal, flag: str, limit: bool = False) -> int:
+    """Seconds as a whole number of femtoseconds, computed exactly.
 
     An inclusive upper ``limit`` rounds down, so it never admits more than asked.
+    Any other time bounds an interval, so one that is not whole is rejected.
     """
-    if not math.isfinite(value):
-        raise ValueError(f"{flag} must be a finite number of seconds")
-    fs = Decimal(repr(value)).scaleb(15)
-    return math.floor(fs) if limit else round(fs)
+    if not value.is_finite() or (value and value.adjusted() > 9):
+        raise ValueError(f"{flag} must be a finite number of seconds, below 1e10")
+    with localcontext(prec=50):
+        floor = value.quantize(Decimal("1e-15"), rounding=ROUND_FLOOR)
+        if floor != value and not limit:
+            raise ValueError(f"{flag} must be a whole number of femtoseconds")
+        return int(floor.scaleb(15))
 
 
 def _name_pair(text: str, flag: str, required: bool) -> tuple[str, str]:
@@ -963,9 +975,11 @@ def _align_settings(args: argparse.Namespace) -> dict[str, int | None]:
             raise ValueError("--window must be positive")
     for name in ("tolerance", "setup"):
         value = getattr(args, name)
-        times[name] = 0 if value is None else _seconds_fs(value, f"--{name}", name == "tolerance")
-        if value is not None and value < 0:
-            raise ValueError(f"--{name} must not be negative")
+        times[name] = None
+        if value is not None:
+            times[name] = _seconds_fs(value, f"--{name}", name == "tolerance")
+            if value < 0:
+                raise ValueError(f"--{name} must not be negative")
     return times
 
 
@@ -1011,7 +1025,8 @@ def _capture_exports(
     return list(names), export_trace([exports[name] for name in names]), recorder
 
 
-def _print_align(report: dict[str, Any]) -> None:
+def _print_align(report: dict[str, Any], shift_fs: int) -> None:
+    """``shift_fs`` is the first discrepancy's capture edge minus its simulation edge."""
     window = report["compared_window_s"]
     span = "" if window is None else f" over [{window[0]:g}, {window[1]:g}) s from the anchor"
     if report["passed"]:
@@ -1037,9 +1052,7 @@ def _print_align(report: dict[str, Any]) -> None:
             f" capture t={first['capture_time_s']:.12g} s)"
         )
         if first["reason"] == "edge_shift":
-            moved = first["capture_time_s"] - report["anchor_times_s"]["capture"]
-            moved -= first["sim_time_s"] - report["anchor_times_s"]["simulation"]
-            line += f": the edge to {first['expected']} moved {moved:+.6g} s"
+            line += f": the edge to {first['expected']} moved {shift_fs / 10**15:+.6g} s"
         elif first["expected"] is not None:
             line += f": expected {first['expected']}, observed {first['observed']}"
         print(line)
@@ -1105,12 +1118,12 @@ def cmd_align(args: argparse.Namespace) -> int:
             "edge": args.anchor_edge,
             "occurrence": args.occurrence,
         },
-        "after_s": args.after,
-        "window_s": args.window,
-        "tolerance_s": args.tolerance,
+        "after_s": seconds(times["after"]),
+        "window_s": seconds(times["window"]),
+        "tolerance_s": seconds(times["tolerance"]),
         "clock": clock_name,
         "clock_edge": None if args.clock is None else args.clock_edge or "rising",
-        "setup_s": None if args.clock is None else args.setup or 0.0,
+        "setup_s": None if args.clock is None else seconds(times["setup"] or 0),
     }
     at_sim, at_cap = result.anchors
     discrepancy = None
@@ -1143,7 +1156,8 @@ def cmd_align(args: argparse.Namespace) -> int:
     if args.json:
         _emit_json(report)
     else:
-        _print_align(report)
+        first = result.first
+        _print_align(report, 0 if first is None else first.capture_fs - first.sim_fs)
     return _conclude(recorder, result.reason is None, {**settings, "reason": result.reason})
 
 
@@ -1520,20 +1534,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--profile", help="TOML bench profile: names a run directory's exports")
     s.add_argument(
         "--after",
-        type=float,
-        default=0.0,
+        type=_decimal,
+        default=Decimal(0),
         metavar="S",
         help="start comparing this many seconds after the anchor, inclusive (default: 0)",
     )
     s.add_argument(
         "--window",
-        type=float,
+        type=_decimal,
         metavar="S",
         help="compare this many seconds, end excluded (default: until either trace ends)",
     )
     s.add_argument(
         "--tolerance",
-        type=float,
+        type=_decimal,
         metavar="S",
         help="furthest an edge may move, in seconds, inclusive; required without --clock",
     )
@@ -1543,7 +1557,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--clock-edge", choices=["rising", "falling"], help="default: rising")
     s.add_argument(
         "--setup",
-        type=float,
+        type=_decimal,
         metavar="S",
         help="read both traces this many seconds before each clock edge (default: 0)",
     )
