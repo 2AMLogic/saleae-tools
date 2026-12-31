@@ -1021,7 +1021,7 @@ def _capture_exports(
     channels = signal_channels(profile, unique)
     inputs = {n: run / f"digital_{c}.bin" for n, c in zip(unique, channels, strict=True)}
     recorder = _recorder(args, "align", dict(inputs))
-    exports = dict(zip(unique, _load_all(recorder, inputs), strict=True))
+    exports = {name: _load(recorder, name, path) for name, path in inputs.items()}
     return list(names), export_trace([exports[name] for name in names]), recorder
 
 
