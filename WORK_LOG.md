@@ -6,7 +6,9 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ### 2026-12-29
 
+- **PR #142**: docs: bring ROADMAP.md up to date with slt align and landed work
 - **PR #139**: Add slt align: offline simulation-vs-capture comparison with a stdlib VCD reader
+- **Issue #141** (closed): Bring docs/ROADMAP.md up to date: simulation alignment has landed and #99 is closed
 - **Issue #138** (closed): Add offline simulation-vs-capture VCD alignment and comparison (slt align and stdlib VCD reader)
 
 ### 2026-12-28
