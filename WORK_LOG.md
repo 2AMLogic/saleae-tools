@@ -4,6 +4,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide ro
 
 ## Entries
 
+### 2026-12-31
+
+- **PR #146**: Simplify align export loading by keeping signal names with reads
+- **Issue #144** (closed): Simplify align export loading by keeping signal names with reads
+
 ### 2026-12-29
 
 - **PR #142**: docs: bring ROADMAP.md up to date with slt align and landed work
